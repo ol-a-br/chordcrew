@@ -6,8 +6,7 @@ import {
   Plus, ListMusic, Play, Calendar, Copy, Users, Lock,
   CheckSquare, Square, Trash2, FolderInput, AlertTriangle,
 } from 'lucide-react'
-import { db, generateId, markPending, getTeamRole, linkSongs } from '@/db'
-import { deleteSetlistFromCloud } from '@/sync/firestoreSync'
+import { db, generateId, markPending, markDeleted, getTeamRole, linkSongs } from '@/db'
 import { Button } from '@/components/shared/Button'
 import { findExistingCopy } from '@/utils/linkedSongs'
 import { useAuth } from '@/auth/AuthContext'
@@ -160,10 +159,22 @@ export default function SetlistsPage() {
     const count = selectedIds.size
     if (!confirm(t('setlist.bulkDeleteConfirm', { count }))) return
     for (const id of selectedIds) {
-      await db.setlistItems.where('setlistId').equals(id).delete()
-      await db.syncStates.delete(`setlist:${id}`)
-      const setlist = setlistsRaw?.find(s => s.id === id)
-      if (user) deleteSetlistFromCloud(id, user.id, setlist?.sharedTeamId).catch(() => {})
+      // Only the setlist and its slots are removed — the songs stay in the library.
+      const items = await db.setlistItems.where('setlistId').equals(id).toArray()
+      await db.setlistItems.bulkDelete(items.map(i => i.id))
+      if (user) {
+        // Tombstone: the next manual sync deletes the cloud copies and writes a
+        // deletion log entry so other devices and team members drop it too.
+        const teamId = setlistsRaw?.find(s => s.id === id)?.sharedTeamId
+        const bases = [`users/${user.id}`, ...(teamId ? [`teams/${teamId}`] : [])]
+        const paths = bases.flatMap(base => [
+          `${base}/setlists/${id}`,
+          ...items.map(i => `${base}/setlistItems/${i.id}`),
+        ])
+        await markDeleted('setlist', id, paths)
+      } else {
+        await db.syncStates.delete(`setlist:${id}`)
+      }
     }
     await db.setlists.bulkDelete([...selectedIds])
     exitSelectMode()

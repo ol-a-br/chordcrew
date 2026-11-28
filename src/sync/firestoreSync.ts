@@ -203,6 +203,15 @@ async function applyDeletionLog(collectionPath: string): Promise<Map<string, num
       await db.books.delete(entityId).catch(() => {})
       await db.syncStates.delete(`book:${entityId}`).catch(() => {})
     }
+    if (entityType === 'setlist') {
+      const syncState = await db.syncStates.get(`setlist:${entityId}`)
+      if (syncState?.status === 'pending') continue  // local unsaved edit wins
+      const local = await db.setlists.get(entityId)
+      if (local && local.updatedAt > deletedAt) continue  // newer local version wins
+      await db.setlistItems.where('setlistId').equals(entityId).delete().catch(() => {})
+      await db.setlists.delete(entityId).catch(() => {})
+      await db.syncStates.delete(`setlist:${entityId}`).catch(() => {})
+    }
     if (Date.now() - deletedAt > DELETION_LOG_TTL) {
       await deleteDoc(snap.ref).catch(() => {})
     }
@@ -260,6 +269,7 @@ async function downloadPersonal(userId: string): Promise<Set<string>> {
   for (const snap of remoteSetlists.docs) {
     const remote = snap.data() as Setlist
     const syncState = await db.syncStates.get(`setlist:${remote.id}`)
+    if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
     if (syncState?.status !== 'pending') {
       await db.setlists.put(remote)
       downloadedSetlistIds.add(remote.id)
@@ -420,8 +430,10 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
   const teamSetlists = await getDocs(collection(firestore!, 'teams', teamId, 'setlists'))
   for (const snap of teamSetlists.docs) {
     const remote = snap.data() as Setlist
+    if (remote.updatedAt <= (teamDeletions.get(remote.id) ?? -1)) continue  // deleted by a member
     const local = await db.setlists.get(remote.id)
     const syncState = await db.syncStates.get(`setlist:${remote.id}`)
+    if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
     if (syncState?.status !== 'pending' && (!local || remote.updatedAt > local.updatedAt)) {
       await db.setlists.put(remote)
       downloadedTeamSetlistIds.add(remote.id)
@@ -617,21 +629,6 @@ export async function deleteSongFromCloud(
   try {
     await deleteDoc(doc(firestore, 'users', userId, 'songs', songId))
     if (teamId) await deleteDoc(doc(firestore, 'teams', teamId, 'songs', songId))
-  } catch { /* best-effort */ }
-}
-
-/**
- * Delete a setlist (and its items) from Firestore.
- */
-export async function deleteSetlistFromCloud(
-  setlistId: string,
-  userId: string,
-  teamId?: string
-): Promise<void> {
-  if (!firestore) return
-  try {
-    const base = teamId ? ['teams', teamId] as const : ['users', userId] as const
-    await deleteDoc(doc(firestore, base[0], base[1], 'setlists', setlistId))
   } catch { /* best-effort */ }
 }
 
