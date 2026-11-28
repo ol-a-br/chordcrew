@@ -163,7 +163,21 @@ export default function SettingsPage() {
               }`} />
             </button>
           </Row>
-          <Row label={t('settings.notesAutoHide')}>
+          <Row label={t('settings.notesAlwaysShow')}>
+            <button
+              role="switch"
+              aria-checked={settings.notesAlwaysShow ?? false}
+              onClick={() => update({ notesAlwaysShow: !(settings.notesAlwaysShow ?? false) })}
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                (settings.notesAlwaysShow ?? false) ? 'bg-chord' : 'bg-surface-3'
+              }`}
+            >
+              <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                (settings.notesAlwaysShow ?? false) ? 'translate-x-6' : 'translate-x-1'
+              }`} />
+            </button>
+          </Row>
+          {!(settings.notesAlwaysShow ?? false) && <Row label={t('settings.notesAutoHide')}>
             <div className="flex items-center gap-2">
               <input
                 type="range"
@@ -178,7 +192,7 @@ export default function SettingsPage() {
                 {Math.round((settings.noteAutoShowMs ?? 2000) / 1000)}s
               </span>
             </div>
-          </Row>
+          </Row>}
         </div>
       </section>
 

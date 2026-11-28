@@ -292,6 +292,7 @@ Team members can take private notes on any song. Notes are visible only to the a
 | NOTES-06 | In the Editor, a subtle indicator badge shows when any team member has notes for the song (without revealing content) — helps worship leaders avoid accidental data loss. | done |
 | NOTES-07 | Note indicator stored at `/teams/{teamId}/noteIndicators/{songId}` in Firestore; updated on save/delete. | done |
 | NOTES-08 | Note duration configurable in Settings (Performance section) — slider 1–10 s, default 2 s. | done |
+| NOTES-09 | "Always show notes" setting (Performance section, default off): the note opens automatically for every song that has one, in Viewer and Performance mode, and stays open (no auto-hide; the duration slider is hidden). The toggle button still closes it for the current song. | done |
 
 ---
 

@@ -455,3 +455,36 @@ test('chord text color is light yellow (not amber)', async ({ page }) => {
   // #fde68a = rgb(253, 230, 138) — light yellow
   expect(chordColor).toBe('rgb(253, 230, 138)')
 })
+
+test('"Always show notes" keeps the note open in viewer and performance', async ({ page }) => {
+  await waitForApp(page)
+  const songId = await createSong(page)
+
+  // Write a note and enable the setting directly in IndexedDB
+  await page.evaluate(([id]) => {
+    return new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open('ChordCrewDB')
+      req.onsuccess = (e) => {
+        const db = (e.target as IDBOpenDBRequest).result
+        const tx = db.transaction(['songNotes', 'settings'], 'readwrite')
+        tx.objectStore('songNotes').put({ id: `local:${id}`, songId: id, userId: 'local', content: 'Capo 2 — soft intro', updatedAt: Date.now() })
+        const settings = tx.objectStore('settings')
+        const get = settings.get('app')
+        get.onsuccess = () => settings.put({ ...(get.result ?? {}), id: 'app', notesAlwaysShow: true })
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+      }
+      req.onerror = () => reject(req.error)
+    })
+  }, [songId] as [string])
+
+  await page.goto(`/view/${songId}`)
+  await expect(page.locator('textarea')).toHaveValue('Capo 2 — soft intro', { timeout: 5000 })
+
+  await page.goto(`/perform/${songId}`)
+  const note = page.locator('textarea')
+  await expect(note).toHaveValue('Capo 2 — soft intro', { timeout: 5000 })
+  // Past the default 2 s auto-hide: still visible
+  await page.waitForTimeout(3000)
+  await expect(note).toBeVisible()
+})

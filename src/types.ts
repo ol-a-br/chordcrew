@@ -179,6 +179,7 @@ export interface AppSettings {
   metronomeMode: 'light' | 'sound' | 'both'  // visual flash only, audio only, or both
   metronomeLarge: boolean                     // large metronome button + beat dot in performance mode
   noteAutoShowMs: number  // ms to auto-show notes on song transition in performance mode
+  notesAlwaysShow: boolean  // keep the user's note open whenever a song with a note is shown (Viewer + Performance)
   churchToolsUrl: string
   churchToolsToken: string
   churchToolsCategoryId: number  // CT song category id; 0 = first/default category
@@ -204,6 +205,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   metronomeMode: 'light',
   metronomeLarge: false,
   noteAutoShowMs: 2000,
+  notesAlwaysShow: false,
   churchToolsUrl: '',
   churchToolsToken: '',
   churchToolsCategoryId: 0,

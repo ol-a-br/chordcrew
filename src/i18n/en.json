@@ -286,6 +286,7 @@
       "both": "Both"
     },
     "metronomeLarge": "Large metronome button",
+    "notesAlwaysShow": "Always show notes",
     "notesAutoHide": "Notes auto-hide",
     "pedal": "Bluetooth Pedal",
     "pedalHint": "PageFlip Cicada V7: set pedal to <b>Mode 2 (Left/Right Arrow)</b>. Click a button below to reassign.",

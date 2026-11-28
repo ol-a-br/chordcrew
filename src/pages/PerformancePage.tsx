@@ -56,6 +56,7 @@ export default function PerformancePage() {
   const [metronomeLarge, setMetronomeLarge] = useState(false)
   const [showNotes, setShowNotes]     = useState(false)
   const [noteAutoShowMs, setNoteAutoShowMs] = useState(2000)
+  const [notesAlwaysShow, setNotesAlwaysShow] = useState(false)
   const [songHtmlReady, setSongHtmlReady] = useState(false)
   const [swipeHint, setSwipeHint] = useState<{ dir: 'prev' | 'next'; targetPos: number } | null>(null)
   const [atSongEnd, setAtSongEnd] = useState(false)
@@ -141,23 +142,27 @@ export default function PerformancePage() {
       setColumns(s.defaultColumnCount)
       setMetronomeMode(s.metronomeMode)
       setNoteAutoShowMs(s.noteAutoShowMs ?? 2000)
+      setNotesAlwaysShow(s.notesAlwaysShow ?? false)
       setMetronomeLarge(s.metronomeLarge ?? false)
     })
   }, [])
 
   // ── Auto-show notes on song transition ───────────────────────────────────
+  // With "Always show notes" the note stays open (no auto-hide timer).
   useEffect(() => {
-    if (!user || !id || noteAutoShowMs <= 0) return
+    if (!user || !id || (!notesAlwaysShow && noteAutoShowMs <= 0)) return
     // Only auto-show if the user has a note for this song
     getSongNote(id, user.id).then(note => {
       if (!note?.content?.trim()) return
       setShowNotes(true)
       if (notesHideTimer.current) clearTimeout(notesHideTimer.current)
-      notesHideTimer.current = setTimeout(() => setShowNotes(false), noteAutoShowMsRef.current)
+      if (!notesAlwaysShow) {
+        notesHideTimer.current = setTimeout(() => setShowNotes(false), noteAutoShowMsRef.current)
+      }
     })
     return () => { if (notesHideTimer.current) clearTimeout(notesHideTimer.current) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, user?.id])
+  }, [id, user?.id, notesAlwaysShow])
 
   // ── Metronome: visual flash + optional audio click ────────────────────────
   useEffect(() => {

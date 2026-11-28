@@ -4,7 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useTranslation } from 'react-i18next'
 import { Pencil, ChevronUp, ChevronDown, AlignLeft, Star, Maximize2, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Printer, Share2, ExternalLink, Hash, Link2, StickyNote, X, Upload } from 'lucide-react'
 import { encodeSongShare, buildShareUrl, copyShareUrl } from '@/utils/share'
-import { db, generateId, markPending, getTeamRole, getSettings, saveSettings } from '@/db'
+import { db, generateId, markPending, getTeamRole, getSettings, saveSettings, getSongNote } from '@/db'
 import { SongRenderer } from '@/components/viewer/SongRenderer'
 import { Button } from '@/components/shared/Button'
 import { transposeKey, getFirstChords, buildSearchText, extractMeta, lintChordPro, isValidKey } from '@/utils/chordpro'
@@ -101,9 +101,23 @@ export default function ViewerPage() {
   const currentSetlistItem = songItems[currentPos]
 
   // Load default column count from settings on mount
+  const [notesAlwaysShow, setNotesAlwaysShow] = useState(false)
   useEffect(() => {
-    getSettings().then(s => setColumns(s.defaultColumnCount))
+    getSettings().then(s => {
+      setColumns(s.defaultColumnCount)
+      setNotesAlwaysShow(s.notesAlwaysShow ?? false)
+    })
   }, [])
+
+  // "Always show notes": open the notes panel for every song that has a note
+  useEffect(() => {
+    if (!notesAlwaysShow || !user || !id) return
+    let cancelled = false
+    getSongNote(id, user.id).then(note => {
+      if (!cancelled) setShowNotes(!!note?.content?.trim())
+    })
+    return () => { cancelled = true }
+  }, [notesAlwaysShow, id, user?.id])
 
   // Apply per-slot overrides once when the setlist item changes (overrides default)
   const appliedItemRef = useRef<string | null>(null)
