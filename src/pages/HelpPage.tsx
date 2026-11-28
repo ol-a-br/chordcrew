@@ -144,6 +144,7 @@ export default function HelpPage() {
           </ul>
           <p><T k="performance.pedal" /></p>
           <p><T k="performance.setlist" /></p>
+          <p><T k="performance.notes" /></p>
         </>
       } />
 

@@ -854,7 +854,8 @@
       "longLeft": "<b>Long-press Left</b> — back to start of current song",
       "tap": "<b>Tap left/right half</b> — same as arrow keys (touch)",
       "pedal": "Compatible pedal: <b>PageFlip Cicada V7</b> in Mode 2 (emits Left/Right Arrow). Reassign pedal keys in <b>Settings → Pedal</b>.",
-      "setlist": "In a setlist, reaching the last column of a song advances to the next song automatically."
+      "setlist": "In a setlist, reaching the last column of a song advances to the next song automatically.",
+      "notes": "<b>My notes</b> (note icon) are private to you. By default a song's note pops up for a few seconds when the song starts. With <b>Settings → Performance → Always show notes</b> it stays open in its own column next to the song, so it never hides lyrics; <b>Notes area size</b> makes that column smaller or larger. Pedal keys keep turning pages while a note is shown — tap into the note to edit it, then tap the song (or press Escape) to continue."
     },
     "midi": {
       "title": "MIDI: Kemper Rig & Tempo",

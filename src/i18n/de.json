@@ -854,7 +854,8 @@
       "longLeft": "<b>Pfeil links lang drücken</b> — zurück an den Anfang des aktuellen Songs",
       "tap": "<b>Linke/rechte Bildschirmhälfte antippen</b> — wie die Pfeiltasten (Touch)",
       "pedal": "Passendes Pedal: <b>PageFlip Cicada V7</b> im Modus 2 (sendet Pfeil links/rechts). Die Pedaltasten lassen sich unter <b>Einstellungen → Bluetooth-Pedal</b> neu belegen.",
-      "setlist": "In einer Setliste geht es nach der letzten Spalte eines Songs automatisch zum nächsten Song."
+      "setlist": "In einer Setliste geht es nach der letzten Spalte eines Songs automatisch zum nächsten Song.",
+      "notes": "<b>Meine Notizen</b> (Notiz-Symbol) siehst nur du. Standardmäßig erscheint die Notiz eines Songs beim Start des Songs für ein paar Sekunden. Mit <b>Einstellungen → Performance → Notizen immer anzeigen</b> bleibt sie in einer eigenen Spalte neben dem Song offen und verdeckt keinen Text; mit <b>Größe des Notizbereichs</b> machst du diese Spalte kleiner oder größer. Die Pedaltasten blättern weiter, während eine Notiz angezeigt wird — tippe in die Notiz, um sie zu bearbeiten, und danach auf den Song (oder drücke Escape), um weiterzuspielen."
     },
     "midi": {
       "title": "MIDI: Kemper-Rig & Tempo",

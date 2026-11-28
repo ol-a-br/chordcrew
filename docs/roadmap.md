@@ -174,6 +174,7 @@ Focus: richer song metadata, multiple import sources, library backup/restore.
 | Additional UI languages (beyond EN/DE) | — | |
 | Chord diagram rendering for `{chord:}` / `{define:}` | — | Out of scope per spec |
 | **MIDI out: Kemper rig + tempo on song change** | MIDI-01–09 | ✅ done |
+| **Notes: "Always show notes" (own column in Performance mode), notes area size, pedal keys never captured by an open note** | NOTES-09–12 | ✅ done |
 
 ---
 
