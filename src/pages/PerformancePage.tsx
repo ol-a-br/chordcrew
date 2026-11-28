@@ -8,10 +8,10 @@ import { db, getSettings, saveSettings, getSongNote, markPending } from '@/db'
 import { SongRenderer, prewarmSongCache, isSongCached, getCachedHtml } from '@/components/viewer/SongRenderer'
 import { useKeyboardNav } from '@/hooks/useKeyboard'
 import { transposeKey } from '@/utils/chordpro'
-import { NotesPanel } from '@/components/shared/NotesPanel'
+import { NotesPanel, NOTES_PANEL_WIDTH_REM } from '@/components/shared/NotesPanel'
 import { useAuth } from '@/auth/AuthContext'
 import { useSongMidi } from '@/midi/useSongMidi'
-import type { SetlistItem } from '@/types'
+import type { SetlistItem, NotesPanelSize } from '@/types'
 
 
 // Module-level: all three variables persist across React component remounts.
@@ -57,6 +57,7 @@ export default function PerformancePage() {
   const [showNotes, setShowNotes]     = useState(false)
   const [noteAutoShowMs, setNoteAutoShowMs] = useState(2000)
   const [notesAlwaysShow, setNotesAlwaysShow] = useState(false)
+  const [notesPanelSize, setNotesPanelSize] = useState<NotesPanelSize>('medium')
   const [songHtmlReady, setSongHtmlReady] = useState(false)
   const [swipeHint, setSwipeHint] = useState<{ dir: 'prev' | 'next'; targetPos: number } | null>(null)
   const [atSongEnd, setAtSongEnd] = useState(false)
@@ -143,6 +144,7 @@ export default function PerformancePage() {
       setMetronomeMode(s.metronomeMode)
       setNoteAutoShowMs(s.noteAutoShowMs ?? 2000)
       setNotesAlwaysShow(s.notesAlwaysShow ?? false)
+      setNotesPanelSize(s.notesPanelSize ?? 'medium')
       setMetronomeLarge(s.metronomeLarge ?? false)
     })
   }, [])
@@ -332,8 +334,23 @@ export default function PerformancePage() {
     }
     check()
     el.addEventListener('scroll', check, { passive: true })
-    return () => el.removeEventListener('scroll', check)
+    // The docked notes column changes the song's width → columns reflow
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    return () => { el.removeEventListener('scroll', check); ro.disconnect() }
   }, [id, columns, songHtmlReady])
+
+  // ── Docking/undocking the permanent notes mid-song: re-align to a column ──
+  const notesDockedNow = notesAlwaysShow && showNotes && !!user
+  useEffect(() => {
+    const el = contentRef.current
+    if (!el || columns <= 1 || el.scrollLeft === 0) return
+    const raf = requestAnimationFrame(() => {
+      const stride = getColumnStride()
+      if (stride > 0) el.scrollTo({ left: Math.round(el.scrollLeft / stride) * stride, behavior: 'auto' })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [notesDockedNow, columns, getColumnStride])
 
   // ── Async render: let spinner paint before blocking ChordSheetJS parse ───────
   // Cache hit → songHtmlReady = true immediately (no spinner).
@@ -508,6 +525,10 @@ export default function PerformancePage() {
   }
 
   const isMultiColumn = columns > 1
+  // Permanent notes get their own screen area (the song narrows) so they never
+  // hide the last column; brief auto-shown notes float over the song instead.
+  const notesDocked = notesDockedNow
+  const notesWidth = `min(${NOTES_PANEL_WIDTH_REM[notesPanelSize]}rem, 45vw)`
   const trayItems = setlistItems ?? []
 
   return (
@@ -666,12 +687,13 @@ export default function PerformancePage() {
         )}
       </div>
 
-      {/* Song content */}
+      {/* Song content (+ docked notes column when notes are permanent) */}
+      <div className="flex-1 min-h-0 flex">
       {isMultiColumn ? (
         /* Multi-column: horizontal column-by-column flip, scrollbar hidden */
         <div
           ref={contentRef}
-          className="flex-1 overflow-x-auto overflow-y-hidden hide-scrollbar"
+          className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden hide-scrollbar"
           onClick={resetHideTimer}
         >
           {/* Padding shrinks when controls hide to reclaim screen space */}
@@ -699,7 +721,7 @@ export default function PerformancePage() {
         /* Single column: vertical page-flip */
         <div
           ref={contentRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden hide-scrollbar px-6 pb-6"
+          className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden hide-scrollbar px-6 pb-6"
           onClick={resetHideTimer}
           style={{
             paddingTop: showControls ? '4rem' : '0.5rem',
@@ -718,10 +740,36 @@ export default function PerformancePage() {
           />
         </div>
       )}
+      {notesDocked && (
+        /* z-[5]: above the tap zones (so the note is tappable/editable), below the
+           controls overlay (z-10) so the toolbar's notes toggle stays reachable */
+        <aside
+          className="relative z-[5] shrink-0 h-full"
+          style={{
+            width: notesWidth,
+            paddingTop: showControls ? '3.5rem' : '0',
+            transition: 'padding-top 300ms ease-in-out',
+          }}
+        >
+          <NotesPanel
+            songId={song.id}
+            userId={user.id}
+            teamId={teamId}
+            onClose={() => setShowNotes(false)}
+            performanceMode
+            docked
+            size={notesPanelSize}
+          />
+        </aside>
+      )}
+      </div>
 
       {/* Persistent metronome — always visible above tap zones, toolbar-independent */}
       {song.transcription.tempo > 0 && (
-        <div className="absolute bottom-6 right-3 z-40 flex flex-col items-center gap-1.5 pointer-events-none">
+        <div
+          className="absolute bottom-6 z-40 flex flex-col items-center gap-1.5 pointer-events-none"
+          style={{ right: notesDocked ? `calc(${notesWidth} + 0.75rem)` : '0.75rem' }}
+        >
           {/* Beat indicator dot — shown for light/both modes */}
           {metronomeMode !== 'sound' && (
             <span className={`rounded-full transition-colors duration-75 ${
@@ -750,10 +798,10 @@ export default function PerformancePage() {
 
       {/* End-of-song marker — amber bar on right edge when last column is visible */}
       <div
-        className={`fixed right-0 top-0 bottom-0 w-1.5 z-30 pointer-events-none transition-opacity duration-300 ${
+        className={`fixed top-0 bottom-0 w-1.5 z-30 pointer-events-none transition-opacity duration-300 ${
           atSongEnd && nextSongId ? 'opacity-100' : 'opacity-0'
         }`}
-        style={{ background: 'linear-gradient(to left, rgba(245,158,11,0.85), rgba(245,158,11,0))' }}
+        style={{ right: notesDocked ? notesWidth : 0, background: 'linear-gradient(to left, rgba(245,158,11,0.85), rgba(245,158,11,0))' }}
       />
 
       {/* Tap zones: left half = prev, right half = next.
@@ -790,8 +838,8 @@ export default function PerformancePage() {
         </div>
       )}
 
-      {/* Notes panel — right-side overlay in performance mode */}
-      {showNotes && user && (
+      {/* Notes panel — brief right-side overlay (auto-show on song transition) */}
+      {showNotes && user && !notesDocked && (
         <div
           className="absolute inset-0 z-40 pointer-events-none"
           onClick={e => e.stopPropagation()}
@@ -803,6 +851,7 @@ export default function PerformancePage() {
               teamId={teamId}
               onClose={() => setShowNotes(false)}
               performanceMode
+              size={notesPanelSize}
             />
           </div>
         </div>

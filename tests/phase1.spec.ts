@@ -496,3 +496,56 @@ test('"Always show notes" keeps the note open in viewer and performance', async 
   await page.keyboard.press('Escape')
   await expect(note).not.toBeFocused()
 })
+
+/** Write a note for the local guest and patch the app settings in IndexedDB */
+async function setNoteAndSettings(page: Page, songId: string, note: string, settings: Record<string, unknown>) {
+  await page.evaluate(([id, text, patch]) => {
+    return new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open('ChordCrewDB')
+      req.onsuccess = (e) => {
+        const db = (e.target as IDBOpenDBRequest).result
+        const tx = db.transaction(['songNotes', 'settings'], 'readwrite')
+        tx.objectStore('songNotes').put({ id: `local:${id}`, songId: id, userId: 'local', content: text, updatedAt: Date.now() })
+        const store = tx.objectStore('settings')
+        const get = store.get('app')
+        get.onsuccess = () => store.put({ ...(get.result ?? {}), id: 'app', ...patch })
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+      }
+      req.onerror = () => reject(req.error)
+    })
+  }, [songId, note, settings] as [string, string, Record<string, unknown>])
+}
+
+test('permanent notes get their own area in performance mode and never cover the song', async ({ page }) => {
+  await waitForApp(page)
+  const songId = await createSong(page)
+  await setNoteAndSettings(page, songId, 'Capo 2', { notesAlwaysShow: true, notesPanelSize: 'medium' })
+
+  await page.goto(`/perform/${songId}`)
+  const docked = page.getByTestId('notes-docked')
+  await expect(docked).toBeVisible({ timeout: 5000 })
+  await expect(page.getByTestId('notes-overlay')).toHaveCount(0)
+
+  // The song's scroll area ends where the notes column begins
+  const song = await page.locator('.chordpro-output').evaluate(el => el.closest('.overflow-x-auto, .overflow-y-auto')!.getBoundingClientRect().right)
+  const notesBox = (await docked.boundingBox())!
+  expect(song).toBeLessThanOrEqual(notesBox.x + 1)
+  const mediumWidth = notesBox.width
+
+  // Smaller notes area → narrower column
+  await setNoteAndSettings(page, songId, 'Capo 2', { notesPanelSize: 'small' })
+  await page.reload()
+  await expect(docked).toBeVisible({ timeout: 5000 })
+  expect((await docked.boundingBox())!.width).toBeLessThan(mediumWidth)
+})
+
+test('brief auto-shown notes still float over the song', async ({ page }) => {
+  await waitForApp(page)
+  const songId = await createSong(page)
+  await setNoteAndSettings(page, songId, 'Capo 2', { notesAlwaysShow: false, noteAutoShowMs: 5000 })
+
+  await page.goto(`/perform/${songId}`)
+  await expect(page.getByTestId('notes-overlay')).toBeVisible({ timeout: 5000 })
+  await expect(page.getByTestId('notes-docked')).toHaveCount(0)
+})

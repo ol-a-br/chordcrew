@@ -10,6 +10,9 @@
  *   teamId       — if the song belongs to a team, used to write the note indicator
  *   onClose      — called when the panel should be hidden
  *   performanceMode — tighter styling for the stage overlay
+ *   docked       — performance mode only: fill a fixed side column instead of
+ *                  floating over the song (used for "Always show notes")
+ *   size         — notes area size: panel width in performance mode, text height otherwise
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react'
@@ -17,6 +20,12 @@ import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { getSongNote, saveSongNote } from '@/db'
 import { syncNote, deleteNoteFromCloud } from '@/sync/firestoreSync'
+import type { NotesPanelSize } from '@/types'
+
+/** Performance-mode panel width per size (rem). Medium = the original w-72. */
+export const NOTES_PANEL_WIDTH_REM: Record<NotesPanelSize, number> = { small: 12, medium: 18, large: 24 }
+/** Viewer textarea minimum height per size (px). Medium = the original min-h-[120px]. */
+const NOTES_PANEL_HEIGHT_PX: Record<NotesPanelSize, number> = { small: 64, medium: 120, large: 200 }
 
 interface NotesPanelProps {
   songId: string
@@ -24,11 +33,13 @@ interface NotesPanelProps {
   teamId?: string
   onClose: () => void
   performanceMode?: boolean
+  docked?: boolean
+  size?: NotesPanelSize
 }
 
 const AUTOSAVE_DELAY = 800
 
-export function NotesPanel({ songId, userId, teamId, onClose, performanceMode }: NotesPanelProps) {
+export function NotesPanel({ songId, userId, teamId, onClose, performanceMode, docked, size = 'medium' }: NotesPanelProps) {
   const { t } = useTranslation()
   const [content, setContent] = useState('')
   const [saved, setSaved] = useState(true)
@@ -79,9 +90,16 @@ export function NotesPanel({ songId, userId, teamId, onClose, performanceMode }:
   if (performanceMode) {
     return (
       <div
-        className="fixed top-0 right-0 h-full w-72 max-w-[45vw] z-50 flex flex-col"
-        style={{ background: 'rgba(13,17,23,0.92)', backdropFilter: 'blur(8px)' }}
+        className={docked
+          ? 'h-full w-full flex flex-col bg-surface-1 border-l border-surface-3'
+          : 'fixed top-0 right-0 h-full max-w-[45vw] z-50 flex flex-col'}
+        style={docked ? undefined : {
+          width: `${NOTES_PANEL_WIDTH_REM[size]}rem`,
+          background: 'rgba(13,17,23,0.92)',
+          backdropFilter: 'blur(8px)',
+        }}
         onClick={e => e.stopPropagation()}
+        data-testid={docked ? 'notes-docked' : 'notes-overlay'}
       >
         <div className="flex items-center justify-between px-3 pt-3 pb-2 border-b border-surface-3">
           <span className="text-xs font-semibold text-ink-muted uppercase tracking-wider">{t('notes.title')}</span>
@@ -125,7 +143,8 @@ export function NotesPanel({ songId, userId, teamId, onClose, performanceMode }:
         </div>
       </div>
       <textarea
-        className="bg-transparent text-sm text-ink placeholder-ink-faint resize-none p-3 focus:outline-none leading-relaxed min-h-[120px]"
+        className="bg-transparent text-sm text-ink placeholder-ink-faint resize-none p-3 focus:outline-none leading-relaxed"
+        style={{ minHeight: NOTES_PANEL_HEIGHT_PX[size] }}
         placeholder={t('notes.placeholder')}
         value={content}
         onChange={e => handleChange(e.target.value)}

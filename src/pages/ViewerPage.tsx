@@ -17,7 +17,7 @@ import { getLinkStatus } from '@/utils/linkedSongs'
 import { LinkStatusBadge } from '@/components/songs/LinkStatusBadge'
 import { SyncCopiesDialog } from '@/components/songs/SyncCopiesDialog'
 import { useSongMidi } from '@/midi/useSongMidi'
-import type { SetlistItem, Book, Song } from '@/types'
+import type { SetlistItem, Book, Song, NotesPanelSize } from '@/types'
 
 export default function ViewerPage() {
   const { id } = useParams<{ id: string }>()
@@ -102,10 +102,12 @@ export default function ViewerPage() {
 
   // Load default column count from settings on mount
   const [notesAlwaysShow, setNotesAlwaysShow] = useState(false)
+  const [notesPanelSize, setNotesPanelSize] = useState<NotesPanelSize>('medium')
   useEffect(() => {
     getSettings().then(s => {
       setColumns(s.defaultColumnCount)
       setNotesAlwaysShow(s.notesAlwaysShow ?? false)
+      setNotesPanelSize(s.notesPanelSize ?? 'medium')
     })
   }, [])
 
@@ -622,6 +624,7 @@ export default function ViewerPage() {
             userId={user.id}
             teamId={teamId}
             onClose={() => setShowNotes(false)}
+            size={notesPanelSize}
           />
         </div>
       )}

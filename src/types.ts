@@ -167,6 +167,8 @@ export interface SyncState {
 
 // ─── UI / app state types ─────────────────────────────────────────────────────
 
+export type NotesPanelSize = 'small' | 'medium' | 'large'
+
 export interface AppSettings {
   language: LanguageCode
   darkMode: boolean
@@ -180,6 +182,7 @@ export interface AppSettings {
   metronomeLarge: boolean                     // large metronome button + beat dot in performance mode
   noteAutoShowMs: number  // ms to auto-show notes on song transition in performance mode
   notesAlwaysShow: boolean  // keep the user's note open whenever a song with a note is shown (Viewer + Performance)
+  notesPanelSize: NotesPanelSize  // notes area: width in Performance mode, height in Viewer
   churchToolsUrl: string
   churchToolsToken: string
   churchToolsCategoryId: number  // CT song category id; 0 = first/default category
@@ -206,6 +209,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   metronomeLarge: false,
   noteAutoShowMs: 2000,
   notesAlwaysShow: false,
+  notesPanelSize: 'medium',
   churchToolsUrl: '',
   churchToolsToken: '',
   churchToolsCategoryId: 0,

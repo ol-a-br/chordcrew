@@ -294,6 +294,8 @@ Team members can take private notes on any song. Notes are visible only to the a
 | NOTES-08 | Note duration configurable in Settings (Performance section) — slider 1–10 s, default 2 s. | done |
 | NOTES-09 | "Always show notes" setting (Performance section, default off): the note opens automatically for every song that has one, in Viewer and Performance mode, and stays open (no auto-hide; the duration slider is hidden). The toggle button still closes it for the current song. | done |
 | NOTES-10 | In Performance mode an open note never takes keyboard focus, so pedal/arrow keys keep turning pages. Editing starts only when the user taps into the note; Escape (or tapping the song) leaves it. | done |
+| NOTES-11 | With "Always show notes", Performance mode gives the note its own fixed column on the right: the song area narrows and reflows, so the note never hides the last column. Brief auto-shown notes (setting off) still float over the song. | done |
+| NOTES-12 | "Notes area size" setting (Small / Medium / Large, default Medium = previous size): panel width in Performance mode (12 / 18 / 24 rem, max 45 % of the screen), text-area height in the Viewer. | done |
 
 ---
 

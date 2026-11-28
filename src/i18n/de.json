@@ -287,6 +287,12 @@
     },
     "metronomeLarge": "Großer Metronom-Button",
     "notesAlwaysShow": "Notizen immer anzeigen",
+    "notesPanelSize": "Größe des Notizbereichs",
+    "notesPanelSizes": {
+      "small": "Klein",
+      "medium": "Mittel",
+      "large": "Groß"
+    },
     "notesAutoHide": "Notizen ausblenden nach",
     "pedal": "Bluetooth-Pedal",
     "pedalHint": "PageFlip Cicada V7: Pedal auf <b>Modus 2 (Pfeil links/rechts)</b> stellen. Zum Neubelegen unten auf einen Button klicken.",

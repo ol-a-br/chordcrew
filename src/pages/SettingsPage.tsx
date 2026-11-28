@@ -177,6 +177,19 @@ export default function SettingsPage() {
               }`} />
             </button>
           </Row>
+          <Row label={t('settings.notesPanelSize')}>
+            <div className="flex gap-0 bg-surface-2 rounded-lg overflow-hidden border border-surface-3">
+              {(['small', 'medium', 'large'] as const).map(size => (
+                <button
+                  key={size}
+                  onClick={() => update({ notesPanelSize: size })}
+                  className={`px-3 py-1.5 text-sm ${(settings.notesPanelSize ?? 'medium') === size ? 'bg-chord/20 text-chord' : 'text-ink-muted hover:text-ink'}`}
+                >
+                  {t(`settings.notesPanelSizes.${size}`)}
+                </button>
+              ))}
+            </div>
+          </Row>
           {!(settings.notesAlwaysShow ?? false) && <Row label={t('settings.notesAutoHide')}>
             <div className="flex items-center gap-2">
               <input
