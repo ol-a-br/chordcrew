@@ -17,7 +17,7 @@
  *   TUX-6   Arrow-key / pedal navigation does not reveal the controls overlay
  *   TUX-7   Tap the right half of the screen to advance to next setlist song
  *   TUX-8   Tapping the song content re-shows auto-hidden controls
- *   TUX-9   Mid-word split columns stay together in a word-group
+ *   TUX-9   Mid-word chord keeps its syllable; the word is not broken
  *   TUX-10  No spurious comma from double-space in lyrics
  *   TUX-11  Empty-chord columns are merged into predecessors
  *   TUX-12  Trailing chord (no lyrics) is not in a word-group
@@ -327,41 +327,32 @@ test.describe('Touch & tablet UX', () => {
     await expect(overlay).toHaveClass(/opacity-100/, { timeout: 2000 })
   })
 
-  // ── TUX-9: Mid-word split is repaired before ruby conversion ─────────────
-  // "brin[Dm7]gt" — the word-boundary repair pass moves "brin" into the ruby
-  // element that carries the Dm7 chord, so the whole word "bringt" appears
-  // together in a single ruby run (no split across two ruby elements).
+  // ── TUX-9: A mid-word chord sits over its own syllable, word stays whole ──
+  // "brin[F/A#]gt" — the F/A# chord belongs over "gt", not over "b". The two
+  // halves stay in separate rubies, but with no <wbr> between them, so the
+  // word "bringt" never breaks across lines.
 
-  test('TUX-9: mid-word split is repaired — word appears whole in one ruby', async ({ page }) => {
+  test('TUX-9: mid-word chord keeps its position and the word is not broken', async ({ page }) => {
     await page.goto(`/view/${setup.songCId}`)
     await page.locator('.chordpro-output').waitFor({ state: 'visible', timeout: 10_000 })
     await page.waitForTimeout(400)
 
     const result = await page.evaluate(() => {
-      // In the ruby layout, each <ruby> element's text node is the lyric run.
-      // After word-boundary repair "bringt" should appear whole in a ruby, not split.
       const rubies = Array.from(document.querySelectorAll('.chordpro-output ruby'))
-      // Check no ruby ends with "brin" (which would mean the word is still split)
-      const splitFound = rubies.some(r => {
-        const text = Array.from(r.childNodes)
-          .filter(n => n.nodeType === Node.TEXT_NODE)
-          .map(n => n.textContent ?? '')
-          .join('')
-        return text.trimEnd().endsWith('brin')
-      })
-      // Check "bringt" (or a run starting with "bringt") appears in some ruby text
-      const wholeWordFound = rubies.some(r => {
-        const text = Array.from(r.childNodes)
-          .filter(n => n.nodeType === Node.TEXT_NODE)
-          .map(n => n.textContent ?? '')
-          .join('')
-        return text.includes('bringt')
-      })
-      return { splitFound, wholeWordFound }
+      const ruby = rubies.find(r => r.querySelector('rt')?.textContent?.trim() === 'F/A#')
+      if (!ruby) return null
+      const base = Array.from(ruby.childNodes)
+        .filter(n => n.nodeType === Node.TEXT_NODE)
+        .map(n => n.textContent ?? '')
+        .join('')
+      const prev = ruby.previousSibling
+      return { base, prevText: prev?.textContent ?? '', prevIsWbr: prev?.nodeName === 'WBR' }
     })
 
-    expect(result.splitFound, '"brin" should not be a split word-ending in any ruby').toBe(false)
-    expect(result.wholeWordFound, '"bringt" should appear whole in a single ruby text').toBe(true)
+    expect(result, 'F/A# ruby exists').not.toBeNull()
+    expect(result!.base.startsWith('gt'), 'F/A# sits over "gt"').toBe(true)
+    expect(result!.prevText.endsWith('brin'), '"brin" directly precedes the F/A# ruby').toBe(true)
+    expect(result!.prevIsWbr, 'no line-break opportunity inside "bringt"').toBe(false)
   })
 
   // ── TUX-10: No comma artifact from double-space normalization ────────────────

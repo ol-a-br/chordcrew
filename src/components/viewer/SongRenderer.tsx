@@ -333,51 +333,6 @@ export function SongRenderer({
       }
     })
 
-    // ── Word-boundary repair: move word-prefix into the chord column ─────────
-    // After empty-chord merging, a mid-word chord like Me[F]nschen still leaves:
-    //   col_i   = (chord="" | lyrics="Wo die Me")
-    //   col_i+1 = (chord=F  | lyrics="nschen zu Ihm flehn...")
-    // Moving "Me" into col_i+1 gives col_i "Wo die " (ends with space, wraps
-    // freely) and col_i+1 the full word "Menschen…".  This prevents the
-    // two-sub-column layout that halved the usable width.
-    container.querySelectorAll<HTMLElement>('.row').forEach(row => {
-      if (row.classList.contains('section-header-row')) return
-      let i = 0
-      while (true) {
-        const cols = Array.from(row.querySelectorAll<HTMLElement>(':scope > .column'))
-        if (i >= cols.length - 1) break
-        const prevLyricsEl = cols[i].querySelector('.lyrics')
-        const nextLyricsEl = cols[i + 1].querySelector('.lyrics')
-        if (!prevLyricsEl || !nextLyricsEl) { i++; continue }
-        const prevLyrics = prevLyricsEl.textContent ?? ''
-        const nextLyrics = nextLyricsEl.textContent ?? ''
-        const prevChordEl = cols[i].querySelector('.chord')
-        const prevChordEmpty = !prevChordEl || prevChordEl.textContent?.trim() === ''
-        // Triggered purely by the text boundary (no space between the two lyric
-        // fragments) — a real chord on the previous column (e.g. the line's
-        // opening chord) doesn't make the split any less mid-word. Only the
-        // lyric text moves; each column keeps its own chord.
-        const isMidWord = prevLyrics.length > 0
-          && !prevLyrics.endsWith(' ')
-          && !nextLyrics.startsWith(' ')
-          && nextLyrics.length > 0
-        if (isMidWord) {
-          const lastSpace = prevLyrics.lastIndexOf(' ')
-          const wordStart = lastSpace === -1 ? prevLyrics : prevLyrics.slice(lastSpace + 1)
-          const prefix    = lastSpace === -1 ? ''         : prevLyrics.slice(0, lastSpace + 1)
-          nextLyricsEl.textContent = wordStart + nextLyrics
-          prevLyricsEl.textContent = prefix
-          if (!prefix && prevChordEmpty) {
-            cols[i].remove()
-          } else {
-            i++
-          }
-        } else {
-          i++
-        }
-      }
-    })
-
     // ── Convert columns to native <ruby> elements for inline text flow ────────
     // CSS flex columns force sub-column splitting on narrow screens.  Native
     // <ruby> elements flow inline in the block row so lyrics from different
@@ -389,7 +344,8 @@ export function SongRenderer({
     // elements have no break opportunity between them and lines overflow into
     // the next CSS column.  We insert a <wbr> (word-break opportunity) after
     // each chord position (except the last in the row) so the browser can wrap
-    // the line at chord-position boundaries when the column width is exceeded.
+    // the line at chord-position boundaries when the column width is exceeded
+    // (except where the chord sits inside a word, which must not break).
     // Text inside a ruby can't wrap either, so each ruby's base holds only the
     // first word(s) of its lyric run; the rest follows as plain, wrappable text
     // (see splitRubyBase).
@@ -431,7 +387,11 @@ export function SongRenderer({
           ruby.after(span)
           last = span
         }
-        if (idx < cols.length - 1) {
+        // No break opportunity where a chord sits inside a word
+        // ("[A]Herrlich[D]keit"): the two runs must stay on one line.
+        const nextLyrics = cols[idx + 1]?.querySelector('.lyrics')?.textContent ?? ''
+        const midWord = /\S$/.test(base + rest) && /^\S/.test(nextLyrics)
+        if (idx < cols.length - 1 && !midWord) {
           last.after(document.createElement('wbr'))
         }
       })

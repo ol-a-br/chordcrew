@@ -248,3 +248,56 @@ test.describe('Chord rendering — line wrapping', () => {
     })
   }
 })
+
+// ─── A chord inside a word sits over its own syllable ───────────────────────
+// "[A]Herrlich[D]keit," rendered D right after A over the "H": a repair pass
+// moved "Herrlich" into the D column, leaving A's ruby empty. Each chord must
+// keep its own text, and the word must still never break at the chord.
+
+const MIDWORD_SONG = `{title: Mid-Word Chord Test}
+{key: A}
+
+{start_of_verse: Strophe 1}
+Wir singen von der [A]Herrlich[D]keit, die ewig [E]blei[A]bt und immer währt und nie vergeht
+{end_of_verse}
+`
+
+test.describe('Chord rendering — chord inside a word', () => {
+  for (const width of [360, 420, 712]) {
+    test(`each chord stays over its own syllable (${width}px)`, async ({ page }) => {
+      await waitForApp(page)
+      const { songId } = await seedSong(page, MIDWORD_SONG, 'Mid-Word Chord Test')
+      await page.setViewportSize({ width, height: 900 })
+      await openViewer(page, songId)
+
+      const result = await page.evaluate(() => {
+        const rubies = Array.from(document.querySelectorAll<HTMLElement>('.chordpro-output ruby'))
+        const baseOf = (r: Element) => Array.from(r.childNodes)
+          .filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent ?? '').join('')
+        const byChord = (c: string) => rubies.find(r => r.querySelector('rt')?.textContent?.trim() === c)
+        const lineOf = (n: Node) => {
+          const range = document.createRange()
+          range.selectNodeContents(n)
+          const rects = Array.from(range.getClientRects())
+          return Math.round(rects[rects.length - 1].bottom)
+        }
+        const a = byChord('A')!, d = byChord('D')!
+        // The text right before the D ruby ("Herrlich") ends on the line where "keit" starts
+        const beforeD = d.previousSibling!
+        const textIn = (n: Node) => n.nodeName === 'RUBY'
+          ? Array.from(n.childNodes).find(c => c.nodeType === Node.TEXT_NODE)!
+          : n
+        const dText = textIn(d)
+        return {
+          aBase: baseOf(a), dBase: baseOf(d),
+          wbrBeforeD: beforeD.nodeName === 'WBR',
+          sameLine: lineOf(textIn(beforeD)) === lineOf(dText),
+        }
+      })
+      expect(result.aBase).toBe('Herrlich')
+      expect(result.dBase.startsWith('keit,')).toBe(true)
+      expect(result.wbrBeforeD, 'no break opportunity inside "Herrlichkeit"').toBe(false)
+      expect(result.sameLine, '"Herrlich" and "keit" on the same line').toBe(true)
+    })
+  }
+})
