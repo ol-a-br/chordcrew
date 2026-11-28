@@ -101,7 +101,7 @@
 | RENDER-13 | Section badge rendered as graphical bordered box; repeated sections show superscript count (B²). | done |
 | RENDER-14 | Spaces between adjacent chords in chord-only lines preserved in rendered output. | done |
 | RENDER-15 | Non-chord text in chord position (e.g. "(To Bridge)", "(last Time)") rendered as italic, muted prose — not yellow chord style. | done |
-| RENDER-16 | Mid-word chord columns (chord placed inside a word, e.g. `Kni[Am]en`) are grouped in a `display:inline-flex; flex-wrap:nowrap` DOM wrapper so the word cannot be split across lines by the row's flex-wrap. | done |
+| RENDER-16 | A chord placed inside a word (e.g. `Kni[Am]en`, `[A]Herrlich[D]keit`) sits over its own syllable, and the word is never split across lines at the chord: no line-break opportunity (`<wbr>`) is inserted between the two halves. Covered by `tests/chord-rendering.spec.ts` ("chord inside a word") and TUX-9. | done |
 
 ---
 

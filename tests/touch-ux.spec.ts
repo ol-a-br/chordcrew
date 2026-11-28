@@ -9,8 +9,8 @@
  *   tests/performance-navigation.spec.ts  (chromium / android-tablet only)
  *
  * Tests:
- *   TUX-1   Word-group DOM wrapper exists for mid-word chord columns
- *   TUX-2   Word-group columns share the same visual line (no mid-word break)
+ *   TUX-1   Chords render as <rt> inside <ruby> elements (ruby layout)
+ *   TUX-2   No residual .column divs remain inside lyric rows after ruby conversion
  *   TUX-3   Performance mode has an edit (pencil) button in the controls overlay
  *   TUX-4   Edit button navigates to /editor/{id}
  *   TUX-5   Performance controls auto-hide after 3 seconds of inactivity
@@ -20,7 +20,7 @@
  *   TUX-9   Mid-word chord keeps its syllable; the word is not broken
  *   TUX-10  No spurious comma from double-space in lyrics
  *   TUX-11  Empty-chord columns are merged into predecessors
- *   TUX-12  Trailing chord (no lyrics) is not in a word-group
+ *   TUX-12  Trailing chord (no lyrics) renders in a ruby rt element
  *
  * Run all:
  *   npx playwright test tests/touch-ux.spec.ts

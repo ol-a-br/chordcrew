@@ -84,9 +84,12 @@ useEffect() post-processing  (SongRenderer)
   ├─ Badge injection: [A] [B] B² (named section repeat tracking)
   ├─ Chorus detection: adds .chorus-section (vertical bar)
   ├─ Chord quality split: Am7 → A + m7 (slightly raised)
-  └─ Word-group pass: consecutive .column elements whose lyrics are mid-word
-     (no leading/trailing space) are wrapped in a .word-group span so that
-     flex-wrap:wrap on .row never splits a word across lines (RENDER-16)
+  ├─ Empty-chord merge: chordsheetjs's chordless split columns rejoin their predecessor
+  └─ Ruby conversion: each .column becomes <ruby>base<rt class="chord">…</rt></ruby>,
+     so the chord sits over its own syllable; the base holds only the first
+     word(s) (splitRubyBase), the rest follows as span.lyric-rest. A <wbr> after
+     each chord position gives Safari a break point — except where the chord is
+     inside a word ("[A]Herrlich[D]keit"), so the word never breaks (RENDER-16)
 ```
 
 ---
