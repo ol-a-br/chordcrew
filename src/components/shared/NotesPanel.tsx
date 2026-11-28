@@ -101,7 +101,9 @@ export function NotesPanel({ songId, userId, teamId, onClose, performanceMode }:
           placeholder={t('notes.placeholderShort')}
           value={content}
           onChange={e => handleChange(e.target.value)}
-          autoFocus
+          // No autoFocus: a focused textarea swallows the pedal's arrow keys.
+          // Editing starts only when the user taps into the note; Escape leaves it.
+          onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.blur() }}
         />
       </div>
     )

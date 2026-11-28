@@ -293,6 +293,7 @@ Team members can take private notes on any song. Notes are visible only to the a
 | NOTES-07 | Note indicator stored at `/teams/{teamId}/noteIndicators/{songId}` in Firestore; updated on save/delete. | done |
 | NOTES-08 | Note duration configurable in Settings (Performance section) — slider 1–10 s, default 2 s. | done |
 | NOTES-09 | "Always show notes" setting (Performance section, default off): the note opens automatically for every song that has one, in Viewer and Performance mode, and stays open (no auto-hide; the duration slider is hidden). The toggle button still closes it for the current song. | done |
+| NOTES-10 | In Performance mode an open note never takes keyboard focus, so pedal/arrow keys keep turning pages. Editing starts only when the user taps into the note; Escape (or tapping the song) leaves it. | done |
 
 ---
 

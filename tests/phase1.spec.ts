@@ -487,4 +487,12 @@ test('"Always show notes" keeps the note open in viewer and performance', async 
   // Past the default 2 s auto-hide: still visible
   await page.waitForTimeout(3000)
   await expect(note).toBeVisible()
+
+  // The open note must not grab focus, or it swallows the pedal's arrow keys
+  await expect(note).not.toBeFocused()
+  // Tapping into it starts editing; Escape hands the keys back to the pedal
+  await note.click()
+  await expect(note).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(note).not.toBeFocused()
 })
