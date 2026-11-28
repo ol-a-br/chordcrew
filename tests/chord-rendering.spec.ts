@@ -251,53 +251,61 @@ test.describe('Chord rendering — line wrapping', () => {
 
 // ─── A chord inside a word sits over its own syllable ───────────────────────
 // "[A]Herrlich[D]keit," rendered D right after A over the "H": a repair pass
-// moved "Herrlich" into the D column, leaving A's ruby empty. Each chord must
-// keep its own text, and the word must still never break at the chord.
+// (e5f5f7d, widened in 4f8d26c) moved the word prefix into the next chord's
+// column. Each chord must sit over the syllable that follows it in the source,
+// and the two halves of a word must stay on one line (no <wbr> between them).
 
 const MIDWORD_SONG = `{title: Mid-Word Chord Test}
-{key: A}
+{key: G}
 
-{start_of_verse: Strophe 1}
-Wir singen von der [A]Herrlich[D]keit, die ewig [E]blei[A]bt und immer währt und nie vergeht
+{start_of_verse: V}
+[G]Kni[Am]en und be[G]ten, [C]Gott[D]es[G]sohn ist ge[D]kom[G]men
+Wo die Me[F]nschen zu Ihm flehn und [Cmaj7/G]Herr[Dsus4]lich[Em7]keit be[G]sin[D]gen
+[F]Wirf dein Vertrauen auf ihn denn er trägt dich und hält dich und lässt dich nicht los und brin[F/A#]gt dich ans Ziel
+Wir singen von der [A]Herrlich[D]keit, die ewig [E]blei[A]bt und immer wäh[F#m7b5/C#]rt und nie [Bm]ver[E]geht
 {end_of_verse}
 `
 
+// expected: each chord → the lyric fragment that follows it in the source
+const MIDWORD_EXPECTED: string[] = []
+for (const line of MIDWORD_SONG.split('\n').filter(l => /^\S.*\[/.test(l) && !l.startsWith('{'))) {
+  for (const m of line.matchAll(/\[([^\]]+)\]([^\[]*)/g)) MIDWORD_EXPECTED.push(`${m[1]}→${m[2].trim().split(/\s/)[0].slice(0, 3)}`)
+}
+
 test.describe('Chord rendering — chord inside a word', () => {
-  for (const width of [360, 420, 712]) {
-    test(`each chord stays over its own syllable (${width}px)`, async ({ page }) => {
+  for (const width of [300, 340, 380, 420, 712]) {
+    test(`each chord sits over its own syllable; words never break at a chord (${width}px)`, async ({ page }) => {
       await waitForApp(page)
       const { songId } = await seedSong(page, MIDWORD_SONG, 'Mid-Word Chord Test')
-      await page.setViewportSize({ width, height: 900 })
+      await page.setViewportSize({ width, height: 1000 })
       await openViewer(page, songId)
-
-      const result = await page.evaluate(() => {
-        const rubies = Array.from(document.querySelectorAll<HTMLElement>('.chordpro-output ruby'))
-        const baseOf = (r: Element) => Array.from(r.childNodes)
-          .filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent ?? '').join('')
-        const byChord = (c: string) => rubies.find(r => r.querySelector('rt')?.textContent?.trim() === c)
-        const lineOf = (n: Node) => {
-          const range = document.createRange()
-          range.selectNodeContents(n)
-          const rects = Array.from(range.getClientRects())
-          return Math.round(rects[rects.length - 1].bottom)
-        }
-        const a = byChord('A')!, d = byChord('D')!
-        // The text right before the D ruby ("Herrlich") ends on the line where "keit" starts
-        const beforeD = d.previousSibling!
-        const textIn = (n: Node) => n.nodeName === 'RUBY'
-          ? Array.from(n.childNodes).find(c => c.nodeType === Node.TEXT_NODE)!
-          : n
-        const dText = textIn(d)
-        return {
-          aBase: baseOf(a), dBase: baseOf(d),
-          wbrBeforeD: beforeD.nodeName === 'WBR',
-          sameLine: lineOf(textIn(beforeD)) === lineOf(dText),
-        }
+      const r = await page.evaluate(() => {
+        const out: string[] = []
+        const actual: string[] = []
+        const lineOf = (n: Node, last: boolean) => { const g = document.createRange(); g.selectNodeContents(n); const rs = Array.from(g.getClientRects()); return rs.length ? Math.round(rs[last ? rs.length-1 : 0].bottom) : NaN }
+        const txt = (rb: Element) => Array.from(rb.childNodes).find(c => c.nodeType === 3)
+        let junctions = 0
+        document.querySelectorAll('.chordpro-output .row').forEach(row => {
+          row.querySelectorAll('ruby').forEach(rb => {
+            const base = txt(rb); const chord = rb.querySelector('rt')!.textContent!.trim()
+            // the syllable the chord sits over = base text, or the text right after an empty base
+            let over = base?.textContent ?? ''
+            if (!over.trim()) { const nx = rb.nextSibling; over = nx?.nodeName === 'RUBY' ? '' : (nx?.textContent ?? '') }
+            if (chord) actual.push(`${chord}→${over.trim().split(/\s/)[0].slice(0, 3)}`)
+            let prev = rb.previousSibling
+            while (prev && prev.nodeName === 'WBR') prev = prev.previousSibling
+            if (!prev || !base) return
+            const prevText = prev.nodeName === 'RUBY' ? txt(prev as Element) : prev
+            if (!prevText?.textContent || /\s$/.test(prevText.textContent) || /^\s/.test(base.textContent ?? '')) return
+            junctions++
+            if (lineOf(prevText, true) !== lineOf(base, false)) out.push(`BROKEN "${prevText.textContent.slice(-6)}|${base.textContent?.slice(0,6)}"`)
+          })
+        })
+        return { out, junctions, actual }
       })
-      expect(result.aBase).toBe('Herrlich')
-      expect(result.dBase.startsWith('keit,')).toBe(true)
-      expect(result.wbrBeforeD, 'no break opportunity inside "Herrlichkeit"').toBe(false)
-      expect(result.sameLine, '"Herrlich" and "keit" on the same line').toBe(true)
+      r.actual.forEach((a, i) => { if (a !== MIDWORD_EXPECTED[i]) r.out.push(`misplaced: got ${a}, want ${MIDWORD_EXPECTED[i]}`) })
+      expect(r.junctions, 'mid-word chord boundaries found').toBe(16)
+      expect(r.out).toEqual([])
     })
   }
 })
