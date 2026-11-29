@@ -106,7 +106,7 @@ export function renderToHtml(content: string, transposeOffset = 0): string {
   let song = parseChordPro(content)
 
   if (transposeOffset !== 0) {
-    const originalKey = content.match(/\{key\s*:\s*([^}]+)\}/i)?.[1]?.trim() ?? ''
+    const originalKey = spellingKey(content)
     // Transpose every chord via transposeChordName (key-aware normalize — see
     // its definition for why chordsheetjs's own Chord.useModifier() is not used
     // directly). mapItems also fixes optional chords like (Gm) that
@@ -142,7 +142,7 @@ export function renderToHtml(content: string, transposeOffset = 0): string {
 export function renderToText(content: string, transposeOffset = 0): string {
   let song = parseChordPro(content)
   if (transposeOffset !== 0) {
-    const originalKey = content.match(/\{key\s*:\s*([^}]+)\}/i)?.[1]?.trim() ?? ''
+    const originalKey = spellingKey(content)
     // Same transposeChordName-based transpose as renderToHtml.
     song = song.mapItems((item) => {
       const pair = item as { chords?: string; set?: (o: Record<string, unknown>) => unknown }
@@ -510,6 +510,56 @@ export function transposeChordName(
   } catch {
     return chordName
   }
+}
+
+// ─── Key used to spell transposed chords ─────────────────────────────────────
+// The {key} directive if present and valid; otherwise the key inferred from
+// the song's chords. Many songs (e.g. chords.wiki imports) carry their key only
+// in the stored transcription.key field, not in the ChordPro text — without a
+// key, transposing down spelled every note with flats (Bm −5 → "Gbm" in A).
+
+export function spellingKey(content: string): string {
+  const declared = extractMeta(content).key ?? ''
+  if (isValidKey(declared)) return declared.trim()
+  return inferKey(content)
+}
+
+// Diatonic triads (interval above tonic → minor?) — major: I ii iii IV V vi;
+// minor: i III iv v/V VI VII.
+const MAJOR_TRIADS: Record<number, boolean> = { 0: false, 2: true, 4: true, 5: false, 7: false, 9: true }
+const MINOR_TRIADS: Record<number, boolean[]> = {
+  0: [true], 3: [false], 5: [true], 7: [true, false], 8: [false], 10: [false],
+}
+
+/** Best-fitting key for the chords in `content` ('' if it has no chords). */
+export function inferKey(content: string): string {
+  const chords: { pc: number; minor: boolean }[] = []
+  for (const [, raw] of content.matchAll(/\[([^\]]+)\]/g)) {
+    const name = raw.replace(/^\((.*)\)$/, '$1').trim()
+    if (!isKnownChord(name)) continue
+    const m = name.match(/^([A-G][b#]?)(m(?!aj))?/)
+    if (m) chords.push({ pc: pitchClass(m[1]), minor: !!m[2] })
+  }
+  if (chords.length === 0) return ''
+  const first = chords[0]
+  let best = '', bestScore = -1
+  for (let tonic = 0; tonic < 12; tonic++) {
+    for (const minor of [false, true]) {
+      let score = 0
+      for (const c of chords) {
+        const iv = (c.pc - tonic + 12) % 12
+        if (minor ? MINOR_TRIADS[iv]?.includes(c.minor) : MAJOR_TRIADS[iv] === c.minor) score += 2
+      }
+      // Tie-breaks: the first chord is usually the tonic; prefer major otherwise
+      if (first.pc === tonic && first.minor === minor) score += 1
+      if (!minor) score += 0.5
+      if (score > bestScore) {
+        bestScore = score
+        best = minor ? (MINOR_KEY_NAMES[tonic] ?? SHARP_NAMES[tonic]) + 'm' : (MAJOR_KEY_NAMES[tonic] ?? 'F#')
+      }
+    }
+  }
+  return best
 }
 
 // ─── Extract first N unique chords from a song (after transposition) ─────────

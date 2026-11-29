@@ -1,6 +1,6 @@
 import { useMemo, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { renderToHtml, isKnownChord, expandRepeatSections, transposeKey, transposeChordName, extractMeta } from '@/utils/chordpro'
+import { renderToHtml, isKnownChord, expandRepeatSections, transposeKey, transposeChordName, spellingKey } from '@/utils/chordpro'
 
 // ─── Module-level render cache ────────────────────────────────────────────────
 // Persists across component remounts for the session lifetime.
@@ -427,7 +427,7 @@ export function SongRenderer({
     // The preprocessor converts {inline: | [C] / / / |} to a {comment:} line
     // with chord names wrapped in «guillemet» markers. We expand those into
     // chord-styled <span>s so everything sits on the same baseline as | and /.
-    const originalKey = extractMeta(content).key || ''
+    const originalKey = spellingKey(content)
     container.querySelectorAll<HTMLElement>('.comment').forEach(commentEl => {
       const text = commentEl.textContent ?? ''
       if (!text.includes('«')) return

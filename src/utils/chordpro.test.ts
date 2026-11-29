@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isKnownChord, renderToHtml, renderToText, setDirective, transposeKey, transposeChordName } from './chordpro'
+import { isKnownChord, renderToHtml, renderToText, setDirective, transposeKey, transposeChordName, inferKey, spellingKey } from './chordpro'
 
 // ─── isKnownChord — recognized qualities and roots ────────────────────────────
 
@@ -159,6 +159,36 @@ describe('transposeChordName', () => {
     expect(transposeChordName('C', 1)).toBe('C#')
     expect(transposeChordName('C', -1)).toBe('B')
     expect(transposeChordName('D', -1)).toBe('Db')
+  })
+})
+
+// ─── Songs without a {key} directive (key only in transcription.key) ─────────
+
+describe('spellingKey / inferKey', () => {
+  const chorus = [
+    '[Chorus]',
+    '[G]    Überflute den Raum unser Herz ist er[Bm]füllt',
+    '    Von deiner [F#m/A]Liebe',
+    '[G]    Nur durch dich sind wir hier komm begegne uns [Bm]Herr',
+    '    Mit deiner [F#m/A]Liebe     [(G)] [(D)]',
+  ].join('\n')
+
+  it('prefers a valid {key} directive', () => {
+    expect(spellingKey('{key: Bb}\n[G]x [D]y')).toBe('Bb')
+  })
+
+  it('infers the key from the chords when there is no directive', () => {
+    expect(inferKey(chorus)).toBe('D')
+    expect(inferKey('[Am]a [F]b [C]c [G]d [E]e [Am]f')).toBe('Am')
+    expect(inferKey('[Eb]a [Ab]b [Bb]c [Cm]d')).toBe('Eb')
+    expect(inferKey('no chords here')).toBe('')
+  })
+
+  it('transposes Bm down 5 to F#m in a song in D without {key} (was "Gbm")', () => {
+    const text = renderToText(chorus, -5)
+    expect(text).toContain('F#m')
+    expect(text).toContain('C#m/E')
+    expect(text).not.toMatch(/Gb|Db/)
   })
 })
 
