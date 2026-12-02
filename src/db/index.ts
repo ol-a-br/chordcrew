@@ -4,6 +4,7 @@ import type {
   Setlist, SetlistItem, Team, SyncState, AppSettings, SongNote,
 } from '@/types'
 import { DEFAULT_SETTINGS } from '@/types'
+import { normalizeSong, resolveSongMeta, type MetaField } from '@/utils/songMeta'
 
 // ─── Database class ───────────────────────────────────────────────────────────
 
@@ -53,10 +54,25 @@ export class ChordCrewDB extends Dexie {
     this.version(5).stores({
       songs: 'id, bookId, title, artist, isFavorite, updatedAt, *tags, ctSongId, *linkedSongIds',
     })
+
+    // Version 6: the ChordPro text is the single source of song metadata
+    // (src/utils/songMeta.ts). Move values held only in the song fields into
+    // the text. Deterministic and updatedAt is untouched, so no sync is needed.
+    this.version(6).stores({}).upgrade(tx =>
+      tx.table('songs').toCollection().modify((song: Song) => {
+        const n = normalizeSong(song)
+        if (n !== song) Object.assign(song, n)
+      }),
+    )
   }
 }
 
 export const db = new ChordCrewDB()
+
+// Every song read is in single-source shape (src/utils/songMeta.ts), even data
+// that bypassed the write paths (older app versions, raw IndexedDB writes).
+// Returns the same object when nothing changes; conflicts are left for the user.
+db.songs.hook('reading', song => normalizeSong(song))
 
 // Seed default settings row on first open
 db.on('ready', async () => {
@@ -247,6 +263,28 @@ export async function unlinkSongs(idA: string, idB: string): Promise<void> {
       await db.songs.update(idB, { linkedSongIds: links.length ? links : undefined })
     }
   })
+}
+
+// ─── Song metadata conflicts (see src/utils/songMeta.ts) ─────────────────────
+
+/** Apply the user's choice for conflicting fields: the chosen values go into the ChordPro text. */
+export async function resolveSongMetaConflicts(
+  song: Song,
+  choices: Partial<Record<MetaField, 'text' | 'stored'>>,
+  user: { id: string; displayName: string },
+): Promise<void> {
+  const resolved = resolveSongMeta(song, choices)
+  if (resolved.transcription.content !== song.transcription.content) {
+    await upsertSongVersions(song.id, song.transcription.content, user.id, user.displayName)
+  }
+  await db.songs.update(song.id, {
+    title: resolved.title,
+    artist: resolved.artist,
+    searchText: resolved.searchText,
+    transcription: resolved.transcription,
+    updatedAt: Date.now(),
+  })
+  if (!song.ctSongId) await markPending('song', song.id)
 }
 
 // ─── Re-export Team types used by helpers ────────────────────────────────────

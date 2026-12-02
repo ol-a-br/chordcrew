@@ -45,6 +45,8 @@ Auto-deploy is currently **disabled** (workflow_dispatch only). Deploy manually 
 
 **Offline-first**: Dexie.js (IndexedDB) is the source of truth. Firestore is sync-only (Phase 3). All reads and writes go through `src/db/index.ts`.
 
+**Song metadata has one source**: title, artist, key, tempo, capo and time live in the ChordPro text as directives. `song.title`/`artist` and `transcription.key/tempo/capo/timeSignature` are a derived cache for list, search and sort — every song write must derive them from the text (`normalizeSong` / `songFieldsFromText` in `src/utils/songMeta.ts`), never set them independently. Read the key from the `{key}` directive. Fields that disagree with the text are resolved only by the user (`MetaConflictDialog`, Curation → Song data). Linked copies keep their own `{key}` (D3).
+
 **Sync is manual**: User presses "Sync Now" in Settings. `SyncContext` + `src/sync/firestoreSync.ts` handle upload/download with last-write-wins. Never add automatic or background sync.
 
 **Stage-safe**: Performance mode disables all sync and notifications. Do not add network calls or toasts in `PerformancePage`.

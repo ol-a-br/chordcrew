@@ -18,7 +18,7 @@ import { useState, useRef } from 'react'
 import { Upload, Check, AlertCircle, FileText } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { db, generateId, markPending } from '@/db'
-import { extractMeta, buildSearchText } from '@/utils/chordpro'
+import { normalizeSong, songFieldsFromText } from '@/utils/songMeta'
 import { useAuth } from '@/auth/AuthContext'
 import type { Book, Song, Transcription } from '@/types'
 
@@ -341,23 +341,18 @@ export function OpenSongImporter() {
         const existing = existingByTitle.get(titleKey)
 
         const content = toChordPro(meta, lyrics)
-        const metaParsed = extractMeta(content)
 
         if (existing) {
           if (mode === 'skip') { nSkip++; continue }
           // overwrite — update transcription + metadata
+          // The ChordPro text built from the OpenSong file is the source of every field
+          const derived = songFieldsFromText({ ...existing, tags: existing.tags ?? [] }, content)
           await db.songs.update(existing.id, {
-            artist:     meta.author || existing.artist,
+            title:      derived.title,
+            artist:     derived.artist,
             updatedAt:  Date.now(),
-            searchText: buildSearchText(title, meta.author || '', existing.tags, content),
-            transcription: {
-              ...existing.transcription,
-              content,
-              key:           metaParsed.key    ?? meta.key    ?? existing.transcription.key,
-              capo:          (metaParsed.capo  ?? parseInt(meta.capo,  10)) || existing.transcription.capo,
-              tempo:         (metaParsed.tempo ?? parseInt(meta.tempo, 10)) || existing.transcription.tempo,
-              timeSignature: metaParsed.time   ?? meta.timeSig ?? existing.transcription.timeSignature,
-            },
+            searchText: derived.searchText,
+            transcription: derived.transcription,
           })
           await markPending('song', existing.id)
           nUpdated++
@@ -369,26 +364,22 @@ export function OpenSongImporter() {
         const newId = generateId()
         const transcription: Transcription = {
           content,
-          key:           metaParsed.key   ?? meta.key    ?? '',
-          capo:          (metaParsed.capo  ?? parseInt(meta.capo,  10)) || 0,
-          tempo:         (metaParsed.tempo ?? parseInt(meta.tempo, 10)) || 0,
-          timeSignature: metaParsed.time  ?? meta.timeSig ?? '4/4',
-          duration:      0,
+          key: '', capo: 0, tempo: 0, timeSignature: '', duration: 0,
           chordNotation: 'standard',
           instrument:    'guitar',
           tuning:        'standard',
           format:        'chordpro',
         }
-        await db.songs.put({
+        await db.songs.put(normalizeSong({
           id: newId, bookId, title,
-          artist:     meta.author ?? '',
+          artist:     '',
           tags:       [],
-          searchText: buildSearchText(title, meta.author ?? '', [], content),
+          searchText: '',
           isFavorite: false,
           savedAt:    Date.now(),
           updatedAt:  Date.now(),
           transcription,
-        })
+        }))
         await markPending('song', newId)
         nNew++
       }

@@ -513,6 +513,22 @@
     "broken": "Verknüpfung unterbrochen",
     "diverged": "Kopien weichen ab — zum Abgleichen klicken"
   },
+  "metaConflict": {
+    "tab": "Songdaten",
+    "title": "Songdaten passen nicht zum ChordPro-Text",
+    "intro": "Dieser Song hat in seinen Datenfeldern andere Werte als in seinem ChordPro-Text. Welcher Wert soll bleiben?",
+    "fromText": "ChordPro-Text",
+    "fromFields": "Songdaten",
+    "explain": "Der ChordPro-Text ist die einzige Quelle für diese Daten. Der gewählte Wert wird in den Text geschrieben; eine Kopie des bisherigen Texts bleibt im Versionsverlauf.",
+    "later": "Später entscheiden",
+    "apply": "Übernehmen",
+    "curationHint": "Songs, deren Datenfelder nicht zum ChordPro-Text passen. Angezeigt wird der Text; wähle, welcher Wert bleiben soll.",
+    "curationNone": "Keine Abweichungen – bei allen Songs passen die Daten zum ChordPro-Text.",
+    "useTextAll": "Überall ChordPro-Text behalten",
+    "useText": "Text behalten",
+    "useFields": "Songdaten übernehmen",
+    "resolvedAll": "{{count}} Songs bereinigt"
+  },
   "syncCopies": {
     "updatedToday": "heute aktualisiert",
     "updatedYesterday": "gestern aktualisiert",

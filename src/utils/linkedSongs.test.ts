@@ -72,15 +72,15 @@ describe('isSongDiverged', () => {
     expect(isSongDiverged(a, b)).toBe(true)
   })
 
-  it('detects tempo divergence', () => {
+  it('detects tempo divergence (in the {tempo} directive)', () => {
     const a = makeSong()
-    const b = makeSong({ id: 'b', transcription: { ...a.transcription, tempo: 80 } })
+    const b = makeSong({ id: 'b', transcription: { ...a.transcription, content: '{tempo: 80}\n' + a.transcription.content } })
     expect(isSongDiverged(a, b)).toBe(true)
   })
 
-  it('detects capo divergence', () => {
+  it('detects capo divergence (in the {capo} directive)', () => {
     const a = makeSong()
-    const b = makeSong({ id: 'b', transcription: { ...a.transcription, capo: 2 } })
+    const b = makeSong({ id: 'b', transcription: { ...a.transcription, content: '{capo: 2}\n' + a.transcription.content } })
     expect(isSongDiverged(a, b)).toBe(true)
   })
 
@@ -93,6 +93,12 @@ describe('isSongDiverged', () => {
   it('tag order does not matter', () => {
     const a = makeSong({ tags: ['hymn', 'classic'] })
     const b = makeSong({ id: 'b', tags: ['classic', 'hymn'] })
+    expect(isSongDiverged(a, b)).toBe(false)
+  })
+
+  it('ignores a differing {key} directive in the text (D3)', () => {
+    const a = makeSong({ id: 'a', transcription: { ...makeSong().transcription, content: '{key: G}\n[G]Hello' } })
+    const b = makeSong({ id: 'b', transcription: { ...a.transcription, content: '{key: D}\n[G]Hello' } })
     expect(isSongDiverged(a, b)).toBe(false)
   })
 

@@ -513,6 +513,22 @@
     "broken": "Link broken",
     "diverged": "Copies diverged — click to sync"
   },
+  "metaConflict": {
+    "tab": "Song data",
+    "title": "Song data doesn't match the ChordPro text",
+    "intro": "This song has different values in its data fields and in its ChordPro text. Choose which value to keep:",
+    "fromText": "ChordPro text",
+    "fromFields": "Song data",
+    "explain": "The ChordPro text is the only source for this data. The value you choose is written into the text; a copy of the previous text is kept in the version history.",
+    "later": "Decide later",
+    "apply": "Apply",
+    "curationHint": "Songs whose data fields disagree with their ChordPro text. The text is shown on screen; pick which value to keep.",
+    "curationNone": "No differences — every song's data matches its ChordPro text.",
+    "useTextAll": "Keep ChordPro text for all",
+    "useText": "Keep text",
+    "useFields": "Use song data",
+    "resolvedAll": "Resolved {{count}} songs"
+  },
   "syncCopies": {
     "updatedToday": "updated today",
     "updatedYesterday": "updated yesterday",

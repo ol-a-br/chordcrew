@@ -28,6 +28,7 @@ import { firestore } from '@/firebase'
 import { db } from '@/db'
 import i18n from '@/i18n'
 import { withAccessFields, canEditTeamContent } from '@/utils/teamAccess'
+import { normalizeSong } from '@/utils/songMeta'
 import type { Book, Song, Setlist, SetlistItem, Team, SongNote } from '@/types'
 
 // ─── Upload ───────────────────────────────────────────────────────────────────
@@ -85,7 +86,7 @@ async function uploadPending(userId: string): Promise<void> {
           if (remote && remote.updatedAt > entity.updatedAt) {
             // Remote is newer — pull it down instead of overwriting it with stale local data.
             // Preserve accessedAt (a device-local field that doesn't affect content).
-            await db.songs.put(stripUndefined({ ...remote, accessedAt: entity.accessedAt ?? remote.accessedAt }))
+            await db.songs.put(stripUndefined(normalizeSong({ ...remote, accessedAt: entity.accessedAt ?? remote.accessedAt })))
           } else {
             // Local is newer (or no remote exists) — upload
             await setDoc(remoteRef, stripUndefined(entity))
@@ -254,7 +255,7 @@ async function downloadPersonal(userId: string): Promise<Set<string>> {
     if (syncState?.status === 'deleted') return  // locally deleted — don't re-add
     if (!local || remote.updatedAt > local.updatedAt) {
       // Preserve device-local accessedAt when pulling remote content
-      songsToPut.push(stripUndefined({ ...remote, accessedAt: local?.accessedAt ?? remote.accessedAt }))
+      songsToPut.push(stripUndefined(normalizeSong({ ...remote, accessedAt: local?.accessedAt ?? remote.accessedAt })))
     }
   })
   await db.songs.bulkPut(songsToPut)
@@ -406,7 +407,7 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
   remoteTeamSongs.forEach((remote, i) => {
     if (teamSongStates[i]?.status === 'deleted') return  // locally deleted — don't re-add
     const local = localTeamSongs[i]
-    if (!local || remote.updatedAt > local.updatedAt) teamSongsToPut.push(remote)
+    if (!local || remote.updatedAt > local.updatedAt) teamSongsToPut.push(normalizeSong(remote))
     if (remote.bookId) teamSongBookIds.add(remote.bookId)
   })
   await db.songs.bulkPut(teamSongsToPut)

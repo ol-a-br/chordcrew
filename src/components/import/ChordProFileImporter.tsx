@@ -79,7 +79,7 @@ export function ChordProFileImporter() {
           key: meta.key ?? '',
           capo: meta.capo ?? 0,
           tempo: meta.tempo ?? 0,
-          timeSignature: meta.time ?? '4/4',
+          timeSignature: meta.time ?? '',
           duration: 0,
           chordNotation: 'standard',
           instrument: 'guitar',

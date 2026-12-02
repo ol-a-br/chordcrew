@@ -4,6 +4,7 @@ import { Upload, CheckCircle, AlertTriangle } from 'lucide-react'
 import { Button } from '@/components/shared/Button'
 import { db, generateId, markPending } from '@/db'
 import { buildSearchText, looksLikeFilename } from '@/utils/chordpro'
+import { normalizeSong } from '@/utils/songMeta'
 import type {
   ChordsWikiExport, Book, Song, Setlist, SetlistItem, Transcription,
 } from '@/types'
@@ -75,20 +76,29 @@ export function ChordsWikiImporter() {
               content:       t_.content ?? '',
               key:           t_.key ?? '',
               capo:          t_.capo ?? 0,
-              tempo:         t_.tempo ?? 120,
-              timeSignature: t_.time_signature ?? '4/4',
+              tempo:         Number(t_.tempo) || 0,   // no invented 120 BPM / 4/4 defaults
+              timeSignature: t_.time_signature ?? '',
               duration:      t_.duration ?? 0,
               chordNotation: 'standard',
               instrument:    t_.instrument ?? 'guitar',
               tuning:        t_.tuning ?? 'standard',
               format:        'chordpro',
             }
-            await db.songs.update(existing.id, {
-              artist:     cwSong.artist ?? existing.artist,
-              tags:       cwSong.tags ?? existing.tags,
-              searchText: buildSearchText(cwSong.title, cwSong.artist ?? '', cwSong.tags ?? [], t_.content ?? ''),
-              updatedAt:  Date.now(),
+            // Values held only in the export's fields move into the ChordPro text
+            const merged = normalizeSong({
+              ...existing,
+              title:      existing.title ?? cwSong.title,
+              artist:     cwSong.artist ?? existing.artist ?? '',
+              tags:       cwSong.tags ?? existing.tags ?? [],
               transcription,
+            } as Song, { trustStored: true })
+            await db.songs.update(existing.id, {
+              title:      merged.title,
+              artist:     merged.artist,
+              tags:       merged.tags,
+              searchText: merged.searchText,
+              updatedAt:  Date.now(),
+              transcription: merged.transcription,
             })
             await markPending('song', existing.id)
             res.songsUpdated++
@@ -106,15 +116,15 @@ export function ChordsWikiImporter() {
             content:       t_.content ?? '',
             key:           t_.key ?? '',
             capo:          t_.capo ?? 0,
-            tempo:         t_.tempo ?? 120,
-            timeSignature: t_.time_signature ?? '4/4',
+            tempo:         Number(t_.tempo) || 0,
+            timeSignature: t_.time_signature ?? '',
             duration:      t_.duration ?? 0,
             chordNotation: 'standard',
             instrument:    t_.instrument ?? 'guitar',
             tuning:        t_.tuning ?? 'standard',
             format:        'chordpro',
           }
-          await db.songs.put({
+          await db.songs.put(normalizeSong({
             id: newId, bookId,
             title:      cwSong.title,
             artist:     cwSong.artist ?? '',
@@ -124,7 +134,7 @@ export function ChordsWikiImporter() {
             savedAt:    new Date(cwSong.saved ?? Date.now()).getTime(),
             updatedAt:  Date.now(),
             transcription,
-          })
+          }, { trustStored: true }))
           await markPending('song', newId)
           res.songs++
         }

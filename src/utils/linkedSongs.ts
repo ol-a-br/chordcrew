@@ -8,15 +8,16 @@ export function normalizeContent(content: string): string {
 /**
  * Returns true when two linked songs have drifted from each other.
  *
- * Compares: transcription content, title, artist, tags, tempo, capo.
- * Intentionally excludes transcription.key (different keys per book are allowed, D3).
+ * Compares: transcription content, title, artist, tags. Tempo and capo live in
+ * the content as directives (single source, src/utils/songMeta.ts).
+ * Intentionally excludes the key — the {key} directive and transcription.key
+ * (different keys per book are allowed, D3).
  */
 export function isSongDiverged(a: Song, b: Song): boolean {
-  if (normalizeContent(a.transcription.content) !== normalizeContent(b.transcription.content)) return true
+  const withoutKey = (c: string) => normalizeContent(c.replace(/\{key\s*:[^}]*\}/gi, ''))
+  if (withoutKey(a.transcription.content) !== withoutKey(b.transcription.content)) return true
   if (a.title !== b.title) return true
   if ((a.artist ?? '') !== (b.artist ?? '')) return true
-  if (a.transcription.tempo !== b.transcription.tempo) return true
-  if (a.transcription.capo !== b.transcription.capo) return true
   const tagsA = [...(a.tags ?? [])].sort().join('\0')
   const tagsB = [...(b.tags ?? [])].sort().join('\0')
   if (tagsA !== tagsB) return true

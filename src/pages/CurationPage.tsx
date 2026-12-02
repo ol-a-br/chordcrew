@@ -3,12 +3,14 @@ import { useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Copy, Download, Trash2, GitCompare, Link2, Link2Off, Check } from 'lucide-react'
-import { db, markDeleted, linkSongs } from '@/db'
+import { db, markDeleted, linkSongs, getTeamRole, resolveSongMetaConflicts } from '@/db'
 import { deleteSongFromCloud } from '@/sync/firestoreSync'
 import { lintChordPro } from '@/utils/chordpro'
 import { fuzzyMatch } from '@/utils/fuzzySearch'
 import { isSongDiverged, getLinkStatus } from '@/utils/linkedSongs'
 import { SyncCopiesDialog } from '@/components/songs/SyncCopiesDialog'
+import { META_FIELD_LABEL } from '@/components/songs/MetaConflictDialog'
+import { analyzeSongMeta, type MetaConflict } from '@/utils/songMeta'
 import { SearchInput } from '@/components/shared/SearchInput'
 import { useAuth } from '@/auth/AuthContext'
 import type { Song, Book } from '@/types'
@@ -182,7 +184,7 @@ function computeLinkedClusters(songs: Song[]): Song[][] {
 
 // ─── Tabs ─────────────────────────────────────────────────────────────────────
 
-type Tab = 'duplicates' | 'errors' | 'linked' | 'export'
+type Tab = 'duplicates' | 'errors' | 'meta' | 'linked' | 'export'
 
 export default function CurationPage() {
   const navigate = useNavigate()
@@ -345,6 +347,39 @@ export default function CurationPage() {
     return songErrors.filter(({ song }) => fuzzyMatch(song.title, errorFilter))
   }, [songErrors, errorFilter])
 
+  // ── Song data vs. ChordPro text ───────────────────────────────────────────
+  // Only songs this user may write: read-only team members can't resolve them.
+  const teams = useLiveQuery(() => db.teams.toArray(), [])
+  const metaConflicts = useMemo(() => {
+    if (!songs || !user) return []
+    const writableTeams = new Set((teams ?? [])
+      .filter(tm => ['owner', 'contributor'].includes(getTeamRole(tm, user.id, user.email) ?? ''))
+      .map(tm => tm.id))
+    const out: { song: Song; conflicts: MetaConflict[] }[] = []
+    for (const song of songs as Song[]) {
+      const teamId = fullBookMap.get(song.bookId)?.sharedTeamId
+      if (teamId && !writableTeams.has(teamId)) continue
+      const { conflicts } = analyzeSongMeta(song)
+      if (conflicts.length) out.push({ song, conflicts })
+    }
+    return out.sort((a, b) => a.song.title.localeCompare(b.song.title))
+  }, [songs, teams, user, fullBookMap])
+  const [metaBusy, setMetaBusy] = useState(false)
+  const [metaToast, setMetaToast] = useState('')
+
+  const resolveMeta = async (song: Song, conflicts: MetaConflict[], source: 'text' | 'stored') => {
+    if (!user) return
+    await resolveSongMetaConflicts(song, Object.fromEntries(conflicts.map(c => [c.field, source])), user)
+  }
+  const keepTextForAll = async () => {
+    if (!user) return
+    setMetaBusy(true)
+    const items = metaConflicts
+    for (const { song, conflicts } of items) await resolveMeta(song, conflicts, 'text')
+    setMetaBusy(false)
+    setMetaToast(t('metaConflict.resolvedAll', { count: items.length }))
+  }
+
   // ── Export ────────────────────────────────────────────────────────────────
   const handleExport = () => {
     if (songs && books) exportCsv(songs as Song[], books)
@@ -375,6 +410,12 @@ export default function CurationPage() {
           {t('curation.tabErrors')}
           {songErrors.length > 0 && (
             <span className="ml-2 bg-red-500/20 text-red-400 text-xs px-1.5 py-0.5 rounded-full">{songErrors.length}</span>
+          )}
+        </button>
+        <button className={tabClass('meta')} onClick={() => setTab('meta')}>
+          {t('metaConflict.tab')}
+          {metaConflicts.length > 0 && (
+            <span className="ml-2 bg-amber-500/20 text-amber-400 text-xs px-1.5 py-0.5 rounded-full">{metaConflicts.length}</span>
           )}
         </button>
         <button className={tabClass('linked')} onClick={() => setTab('linked')}>
@@ -537,6 +578,54 @@ export default function CurationPage() {
                           <div className="text-red-200">{t(`lint.${err.code}`)}</div>
                           <div className="text-red-400/60 font-mono truncate mt-0.5">{err.text}</div>
                         </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Song data vs. ChordPro text */}
+      {tab === 'meta' && (
+        <div className="space-y-3" data-testid="meta-conflicts">
+          <p className="text-sm text-ink-muted">{t('metaConflict.curationHint')}</p>
+          {metaToast && <p className="text-xs text-green-400">{metaToast}</p>}
+          {metaConflicts.length === 0 ? (
+            <div className="text-ink-muted text-sm py-8 text-center">{t('metaConflict.curationNone')}</div>
+          ) : (
+            <>
+              <div className="flex justify-end">
+                <button
+                  onClick={keepTextForAll}
+                  disabled={metaBusy}
+                  className="text-xs px-3 py-1.5 rounded-lg border border-surface-3 text-ink-muted hover:text-ink hover:border-chord/40 disabled:opacity-50"
+                >
+                  {t('metaConflict.useTextAll')}
+                </button>
+              </div>
+              {metaConflicts.map(({ song, conflicts }) => (
+                <div key={song.id} className="bg-surface-1 border border-amber-900/40 rounded-xl overflow-hidden">
+                  <div className="flex items-center gap-2 px-4 py-2 bg-amber-900/20 border-b border-amber-900/30">
+                    <AlertTriangle size={13} className="text-amber-400 shrink-0" />
+                    <button onClick={() => navigate(`/editor/${song.id}`)} className="text-sm font-medium text-ink flex-1 truncate text-left hover:text-chord">
+                      {song.title}
+                    </button>
+                    <button onClick={() => resolveMeta(song, conflicts, 'text')} className="text-xs text-chord hover:text-chord/80">
+                      {t('metaConflict.useText')}
+                    </button>
+                    <button onClick={() => resolveMeta(song, conflicts, 'stored')} className="text-xs text-ink-muted hover:text-ink ml-2">
+                      {t('metaConflict.useFields')}
+                    </button>
+                  </div>
+                  <ul className="divide-y divide-amber-900/20">
+                    {conflicts.map(c => (
+                      <li key={c.field} className="grid grid-cols-[6rem_1fr_1fr] gap-3 px-4 py-2 text-xs">
+                        <span className="text-ink-faint">{t(META_FIELD_LABEL[c.field])}</span>
+                        <span className="text-ink break-words"><span className="text-ink-faint">{t('metaConflict.fromText')}: </span>{c.text}</span>
+                        <span className="text-ink-muted break-words"><span className="text-ink-faint">{t('metaConflict.fromFields')}: </span>{c.stored}</span>
                       </li>
                     ))}
                   </ul>

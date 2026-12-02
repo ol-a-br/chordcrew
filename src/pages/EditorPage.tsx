@@ -4,7 +4,9 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { Eye, X, RotateCcw, Tag, History, ChevronDown, Trash2, Cloud, ExternalLink } from 'lucide-react'
 import { db, upsertSongVersions, markPending, markDeleted, getSettings } from '@/db'
 import { deleteSongFromCloud, fetchTeamNoteIndicator } from '@/sync/firestoreSync'
-import { buildSearchText, extractMeta, lintChordPro, setDirective } from '@/utils/chordpro'
+import { extractMeta, lintChordPro, setDirective } from '@/utils/chordpro'
+import { analyzeSongMeta, songFieldsFromText } from '@/utils/songMeta'
+import { MetaConflictDialog } from '@/components/songs/MetaConflictDialog'
 import { getLinkStatus } from '@/utils/linkedSongs'
 import { parseKemperRig, formatKemperRig } from '@/midi/kemper'
 import { ChordProEditor } from '@/components/editor/ChordProEditor'
@@ -142,6 +144,17 @@ export default function EditorPage() {
     }
   }, [song?.id])
 
+  // Consistency check on load: fields that disagree with the ChordPro text
+  // must be resolved before editing, since saving derives the fields from the text
+  const [metaCheckedId, setMetaCheckedId] = useState<string | null>(null)
+  const metaConflict = !!song && metaCheckedId !== song.id && analyzeSongMeta(song).conflicts.length > 0
+  const closeMetaConflict = async () => {
+    if (!song) return
+    const fresh = await db.songs.get(song.id)
+    if (fresh) setContent(fresh.transcription.content)
+    setMetaCheckedId(song.id)
+  }
+
   // Flush any pending auto-save on unmount
   useEffect(() => () => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
@@ -163,26 +176,19 @@ export default function EditorPage() {
       }
     }
 
+    // The ChordPro text is the single source of title/artist/key/tempo/capo/time —
+    // the song fields are derived from it (src/utils/songMeta.ts)
+    const derived = songFieldsFromText({ ...s, tags: currentTags }, currentContent)
     await db.songs.update(s.id, {
-      title:      meta.title ?? s.title,
-      artist:     meta.artist ?? s.artist,
-      tags:       currentTags,
-      searchText: buildSearchText(meta.title ?? s.title, meta.artist ?? s.artist, currentTags, currentContent),
-      updatedAt:  now,
-      transcription: {
-        ...s.transcription,
-        content:       currentContent,
-        key:           meta.key ?? s.transcription.key,
-        tempo:         meta.tempo ?? s.transcription.tempo,
-        capo:          meta.capo ?? s.transcription.capo,
-        timeSignature: meta.time ?? s.transcription.timeSignature,
-      },
+      ...derived,
+      tags:      currentTags,
+      updatedAt: now,
     })
 
     if (s.ctSongId && ctBaseUrl && ctToken) {
       // CT song: push metadata back to ChurchTools (best-effort, no retry)
-      const title = meta.title ?? s.title
-      const artist = meta.artist ?? s.artist
+      const title = derived.title
+      const artist = derived.artist
       ctUpdateSong(ctBaseUrl, ctToken, s.ctSongId, {
         name: title,
         author: artist || null,
@@ -191,9 +197,9 @@ export default function EditorPage() {
       }).catch(() => {})
       if (s.ctArrangementId) {
         ctUpdateArrangement(ctBaseUrl, ctToken, s.ctSongId, s.ctArrangementId, {
-          key: meta.key ?? s.transcription.key,
-          tempo: meta.tempo ?? s.transcription.tempo,
-          beat: meta.time ?? s.transcription.timeSignature,
+          key: derived.transcription.key,
+          tempo: derived.transcription.tempo,
+          beat: derived.transcription.timeSignature,
         }).catch(() => {})
       }
     } else {
@@ -400,7 +406,7 @@ export default function EditorPage() {
         {([
           { label: t('editor.fieldTitle'),  directive: 'title',  value: derivedMeta.title  ?? '', width: 'w-36', type: 'text' },
           { label: t('editor.fieldArtist'), directive: 'artist', value: derivedMeta.artist ?? '', width: 'w-28', type: 'text' },
-          { label: t('song.key'),    directive: 'key',    value: derivedMeta.key    ?? song?.transcription.key ?? '', width: 'w-12', type: 'text' },
+          { label: t('song.key'),    directive: 'key',    value: derivedMeta.key    ?? '', width: 'w-12', type: 'text' },
           { label: t('editor.fieldTempo'),  directive: 'tempo',  value: derivedMeta.tempo  ? String(derivedMeta.tempo) : '', width: 'w-14', type: 'number' },
           { label: t('song.capo'),   directive: 'capo',   value: derivedMeta.capo   ? String(derivedMeta.capo)  : '', width: 'w-12', type: 'number' },
           { label: t('song.timeSignature'),   directive: 'time',   value: derivedMeta.time   ?? '', width: 'w-14', type: 'text' },
@@ -634,6 +640,10 @@ export default function EditorPage() {
         books={allBooks ?? []}
         onClose={() => setShowSyncDialog(false)}
       />
+    )}
+
+    {metaConflict && song && (
+      <MetaConflictDialog song={song} allowLater={false} onClose={closeMetaConflict} />
     )}
     </>
   )

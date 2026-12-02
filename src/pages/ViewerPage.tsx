@@ -16,6 +16,8 @@ import { SongUploadDialog } from '@/components/churchtools/SongUploadDialog'
 import { getLinkStatus } from '@/utils/linkedSongs'
 import { LinkStatusBadge } from '@/components/songs/LinkStatusBadge'
 import { SyncCopiesDialog } from '@/components/songs/SyncCopiesDialog'
+import { MetaConflictDialog } from '@/components/songs/MetaConflictDialog'
+import { analyzeSongMeta } from '@/utils/songMeta'
 import { useSongMidi } from '@/midi/useSongMidi'
 import type { SetlistItem, Book, Song, NotesPanelSize } from '@/types'
 
@@ -210,13 +212,19 @@ export default function ViewerPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [columns, setlistId, prevSongId, nextSongId, currentPos])
 
-  // Effective key: content directive takes priority over stored field; validate both
+  // Key: the {key} directive — the ChordPro text is the single source (songMeta.ts)
   const effectiveKey = useMemo(() => {
     if (!song) return ''
-    const fromContent = extractMeta(song.transcription.content).key ?? ''
-    const candidate = fromContent || song.transcription.key || ''
-    return isValidKey(candidate) ? candidate : ''
+    const fromContent = (extractMeta(song.transcription.content).key ?? '').trim()
+    return isValidKey(fromContent) ? fromContent : ''
   }, [song])
+
+  // Consistency check on load: fields that disagree with the ChordPro text.
+  // Only for songs this user may write (read-only team members can't resolve).
+  const [metaDeferredId, setMetaDeferredId] = useState<string | null>(null)
+  const canWriteSong = !teamId || contributorTeams.some(tm => tm.id === teamId)
+  const metaConflict = !!song && !!book === !!song.bookId && canWriteSong && metaDeferredId !== song.id &&
+    analyzeSongMeta(song).conflicts.length > 0
 
   // Transposed key and first-3-chords for musician preview
   const transposedKey = useMemo(
@@ -686,6 +694,10 @@ export default function ViewerPage() {
         books={allViewerBooks ?? []}
         onClose={() => setShowSyncDialog(false)}
       />
+    )}
+
+    {metaConflict && song && (
+      <MetaConflictDialog song={song} allowLater onClose={() => setMetaDeferredId(song.id)} />
     )}
     </>
   )

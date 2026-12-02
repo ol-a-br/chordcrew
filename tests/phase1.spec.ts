@@ -49,6 +49,14 @@ async function setSongContent(page: Page, songId: string, content: string) {
           const song = getReq.result
           if (!song) { reject(new Error('Song not found')); return }
           song.transcription.content = newContent
+          // Like the app: the song fields are derived from the ChordPro text (src/utils/songMeta.ts)
+          const dir = (name: string) => newContent.match(new RegExp(`\\{${name}\\s*:\\s*([^}]+)\\}`, 'i'))?.[1]?.trim()
+          song.title = dir('title') ?? song.title
+          song.artist = dir('artist') ?? ''
+          song.transcription.key = dir('key') ?? ''
+          song.transcription.tempo = parseInt(dir('tempo') ?? '0', 10) || 0
+          song.transcription.capo = parseInt(dir('capo') ?? '0', 10) || 0
+          song.transcription.timeSignature = dir('time') ?? ''
           song.updatedAt = Date.now()
           store.put(song)
           tx.oncomplete = () => resolve()

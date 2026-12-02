@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { db, markPending, upsertSongVersions } from '@/db'
 import { isSongDiverged } from '@/utils/linkedSongs'
+import { extractMeta, setDirective } from '@/utils/chordpro'
+import { songFieldsFromText } from '@/utils/songMeta'
 import { Button } from '@/components/shared/Button'
 import type { Song, Book } from '@/types'
 import { useAuth } from '@/auth/AuthContext'
@@ -62,17 +64,15 @@ export function SyncCopiesDialog({ song, linkedSongs, books, onClose }: Props) {
     // Snapshot target's current content before overwriting (revert safety net)
     await upsertSongVersions(target.id, target.transcription.content, user.id, user.displayName)
     // Overwrite all fields except id, bookId, linkedSongIds (preserve per-copy values)
+    // The target keeps its own key (D3) — it lives in the {key} directive
+    const targetKey = extractMeta(target.transcription.content).key ?? ''
+    const content = setDirective(source.transcription.content, 'key', targetKey)
+    const derived = songFieldsFromText({ ...source, id: target.id }, content)
     await db.songs.update(target.id, {
-      title:      source.title,
-      artist:     source.artist,
+      ...derived,
       tags:       source.tags,
-      searchText: source.searchText,
       isFavorite: source.isFavorite,
       updatedAt:  Date.now(),
-      transcription: {
-        ...source.transcription,
-        key: target.transcription.key, // intentionally preserved (D3)
-      },
     })
     await markPending('song', target.id)
     setSyncing(false)
