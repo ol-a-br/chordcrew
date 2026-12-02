@@ -5,7 +5,7 @@ import { useTranslation, Trans } from 'react-i18next'
 import {
   ArrowLeft, Play, Music, Pencil, Check,
   GripVertical, Trash2, Plus, Copy,
-  ChevronUp, ChevronDown, Printer, Link2, AlertTriangle, FileDown, Upload,
+  ChevronUp, ChevronDown, Printer, Link2, AlertTriangle, FileDown, Upload, FileText, ClipboardCopy,
 } from 'lucide-react'
 import { db, generateId, markPending, linkSongs } from '@/db'
 import { useAuth } from '@/auth/AuthContext'
@@ -17,6 +17,7 @@ import { encodeSetlistShare, buildShareUrl, buildSetlistShareUrl, copyShareUrl, 
 import { transposeKey, extractMeta, isValidKey } from '@/utils/chordpro'
 import { fuzzyMatch } from '@/utils/fuzzySearch'
 import { findExistingCopy } from '@/utils/linkedSongs'
+import { buildSetlistRichText, copyRichText, type SetlistExportEntry } from '@/utils/setlistExport'
 import type { SetlistItem, Song, Book } from '@/types'
 
 export default function SetlistDetailPage() {
@@ -35,6 +36,9 @@ export default function SetlistDetailPage() {
   const [filterTags, setFilterTags] = useState<string[]>([])
   const [showPersonalSongs, setShowPersonalSongs] = useState(false)
   const [shareCopied, setShareCopied] = useState(false)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [richCopied, setRichCopied] = useState(false)
+  const exportMenuRef = useRef<HTMLDivElement>(null)
 
   type AddSongDialog = { song: Song; targetBook: { id: string; title: string } | null }
   const [addSongDialog, setAddSongDialog] = useState<AddSongDialog | null>(null)
@@ -170,7 +174,55 @@ export default function SetlistDetailPage() {
     }
   }
 
+  // Key as played in this slot: the {key} directive, transposed by the slot offset
+  const slotKey = (song: Song | undefined, item: SetlistItem) => {
+    const raw = song ? (extractMeta(song.transcription.content).key || song.transcription.key || '') : ''
+    const baseKey = isValidKey(raw) ? raw : ''
+    return baseKey && item.transposeOffset ? transposeKey(baseKey, item.transposeOffset) : baseKey
+  }
+
+  const handleCopyRichText = async () => {
+    setExportMenuOpen(false)
+    if (!setlist || !items) return
+    const entries: SetlistExportEntry[] = []
+    for (const item of items) {
+      if (item.type === 'divider') {
+        entries.push({ type: 'divider', name: item.dividerName || t('setlistDetail.defaultDividerName'), notes: item.notes })
+        continue
+      }
+      const song = songs?.[item.songId!]
+      if (!song) continue
+      entries.push({
+        type: 'song',
+        title: song.title,
+        artist: song.artist,
+        key: slotKey(song, item),
+        tempo: song.transcription.tempo || undefined,
+        notes: item.notes,
+      })
+    }
+    const ok = await copyRichText(buildSetlistRichText(
+      { name: setlist.name, date: setlist.date, entries },
+      { tempo: bpm => t('setlistDetail.richTextTempo', { tempo: bpm }) },
+    ))
+    if (ok) {
+      setRichCopied(true)
+      setTimeout(() => setRichCopied(false), 2000)
+    }
+  }
+
+  // Close the export menu on outside click
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const onDown = (e: PointerEvent) => {
+      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
+  }, [exportMenuOpen])
+
   const handleExportCsv = () => {
+    setExportMenuOpen(false)
     if (!setlist || !items) return
     const escape = (v: string) => `"${v.replace(/"/g, '""')}"`
     const headers = ['#', 'Type', 'Title', 'Artist', 'Key', 'Tempo', 'Time', 'Capo', 'Tags', 'Notes']
@@ -184,9 +236,7 @@ export default function SetlistDetailPage() {
         ])
       } else {
         const song = songs?.[item.songId!]
-        const raw = song ? (extractMeta(song.transcription.content).key || song.transcription.key || '') : ''
-        const baseKey = isValidKey(raw) ? raw : ''
-        const key = baseKey && item.transposeOffset ? transposeKey(baseKey, item.transposeOffset) : baseKey
+        const key = slotKey(song, item)
         rows.push([
           String(++pos), 'song',
           song?.title ?? '',
@@ -447,13 +497,45 @@ export default function SetlistDetailPage() {
                 </span>
               )}
             </button>
-            <button
-              onClick={handleExportCsv}
-              className="p-1.5 text-ink-muted hover:text-ink rounded"
-              title={t('setlistDetail.exportCsv')}
-            >
-              <FileDown size={17} />
-            </button>
+            <div className="relative" ref={exportMenuRef}>
+              <button
+                onClick={() => setExportMenuOpen(o => !o)}
+                className="p-1.5 text-ink-muted hover:text-ink rounded relative"
+                title={t('setlistDetail.export')}
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+              >
+                <FileDown size={17} />
+                {richCopied && (
+                  <span className="absolute -bottom-6 left-1/2 -translate-x-1/2 text-[10px] text-chord whitespace-nowrap">
+                    {t('setlistDetail.copied')}
+                  </span>
+                )}
+              </button>
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full mt-1 z-30 min-w-[14rem] rounded-lg border border-surface-3 bg-surface-1 shadow-xl py-1"
+                >
+                  <button
+                    role="menuitem"
+                    onClick={handleCopyRichText}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-ink hover:bg-surface-2"
+                  >
+                    <ClipboardCopy size={15} className="text-ink-muted shrink-0" />
+                    {t('setlistDetail.copyRichText')}
+                  </button>
+                  <button
+                    role="menuitem"
+                    onClick={handleExportCsv}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-ink hover:bg-surface-2"
+                  >
+                    <FileText size={15} className="text-ink-muted shrink-0" />
+                    {t('setlistDetail.exportCsv')}
+                  </button>
+                </div>
+              )}
+            </div>
             {ctConfigured && (
               <button
                 onClick={() => setShowCtEvent(true)}

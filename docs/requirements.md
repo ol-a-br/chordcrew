@@ -144,6 +144,7 @@
 | SET-11 | Optional planned date/time on setlist. | done |
 | SET-12 | Duplicate a setlist for recurring services. | done |
 | SET-13 | Present mode for setlist (full-screen, song counter, wake lock). | done |
+| SET-14 | Export menu on setlist: download CSV, or copy as rich text (HTML + plain-text fallback: numbered songs with artist, slot key, tempo, dividers, notes) for pasting into a chat message, e.g. ChurchTools group chat. | done |
 
 ---
 
