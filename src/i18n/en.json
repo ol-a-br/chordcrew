@@ -826,6 +826,7 @@
       "step2": "Use the <b>Editor</b> to write ChordPro content. The right panel previews the rendering live.",
       "step3": "Open a song in <b>Viewer</b> to transpose, change columns, or enter Performance mode.",
       "step4": "Build a <b>Setlist</b> and present it in full-screen mode with pedal navigation.",
+      "setlistExport": "<b>Export a setlist</b> with the download icon on the setlist page: <b>Copy as rich text</b> puts a formatted list (songs with artist, key, tempo, sections and notes) on the clipboard, ready to paste into a chat message, e.g. a ChurchTools group chat. <b>Export as CSV</b> downloads a spreadsheet file.",
       "install": "To install as a PWA, use \"Add to Home Screen\" in your browser (Safari on iOS, Chrome on Android / desktop)."
     },
     "chordpro": {

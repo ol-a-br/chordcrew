@@ -90,6 +90,7 @@ export default function HelpPage() {
             <li><T k="start.step3" /></li>
             <li><T k="start.step4" /></li>
           </ol>
+          <p><T k="start.setlistExport" /></p>
           <p><T k="start.install" /></p>
         </>
       } />

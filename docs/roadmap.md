@@ -175,6 +175,7 @@ Focus: richer song metadata, multiple import sources, library backup/restore.
 | Chord diagram rendering for `{chord:}` / `{define:}` | — | Out of scope per spec |
 | **MIDI out: Kemper rig + tempo on song change** | MIDI-01–09 | ✅ done |
 | **Notes: "Always show notes" (own column in Performance mode), notes area size, pedal keys never captured by an open note** | NOTES-09–12 | ✅ done |
+| **Setlist export menu: copy as rich text for chat (e.g. ChurchTools group chat) + CSV download** | SET-14 | ✅ done |
 
 ---
 
@@ -265,5 +266,6 @@ To be completed before onboarding any additional contributors. Full details and 
 | 2026-09-27 | Kemper tempo via NRPN Rig Tempo (BPM × 64), tap tempo only as fallback | NRPN sets the exact BPM in one message; four taps over Bluetooth MIDI jitter by several ms per tap, and MIDI clock would need a continuous stream. Kemper's MIDI Parameter Documentation lists Rig Tempo (page 4, param 0) but not its scale; ×64 matches a Kemper-forum SysEx example for 120 BPM and PySwitch's Kemper client (value / 64 = BPM). Tap mode stays selectable in case a firmware behaves differently. Sources: `docs/midi-kemper.md` §9. |
 | 2026-11-28 | Mid-word chords: no `<wbr>` at the chord instead of moving the word prefix | The word-boundary repair pass (added with the ruby layout in e5f5f7d, widened to columns with a real chord in 4f8d26c) moved the start of a word into the next chord's column, so in `[A]Herrlich[D]keit` both chords stacked over the "H" (and in `Me[F]nschen` the F sat over the "M"). It was a leftover from the flex layout, where split columns halved the usable width. With rubies, the two halves can stay in separate rubies: omitting the `<wbr>` between them keeps the word on one line in Chromium and WebKit, and each chord keeps its own syllable. |
 | 2026-12-02 | The ChordPro text is the single source of song metadata (title, artist, key, tempo, capo, time); the song fields are a derived cache | Two sources drifted apart: 175 imported songs had their key only in the field, so transposing them ignored it. Field-only values move into the text automatically (Dexie v6 + on sync/import); real disagreements are never auto-resolved — the user picks in a dialog (Viewer/Editor) or on Curation → Song data. Importers no longer invent 120 BPM / 4/4 |
+| 2026-12-02 | Setlist chat export copies HTML + plain text via `ClipboardItem`, numbered lines with `<br>` instead of `<ol>` | Chat composers (ChurchTools) keep simple inline formatting but often mangle lists; explicit numbers survive either way, and the plain-text flavour is used where formatting is dropped. Songs are numbered, dividers are not |
 
 *Last updated: 2026-09-27*

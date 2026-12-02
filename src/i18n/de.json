@@ -826,6 +826,7 @@
       "step2": "Im <b>Editor</b> schreibst du ChordPro-Inhalte. Rechts siehst du live eine Vorschau.",
       "step3": "Öffne einen Song in der <b>Ansicht</b>, um zu transponieren, die Spaltenzahl zu ändern oder in den Performance-Modus zu wechseln.",
       "step4": "Stelle eine <b>Setliste</b> zusammen und präsentiere sie im Vollbild mit Pedal-Navigation.",
+      "setlistExport": "<b>Setliste exportieren</b> über das Download-Symbol auf der Setlisten-Seite: <b>Als formatierten Text kopieren</b> legt eine formatierte Liste (Songs mit Künstler, Tonart, Tempo, Abschnitten und Notizen) in die Zwischenablage, bereit zum Einfügen in eine Chat-Nachricht, z. B. im ChurchTools-Gruppenchat. <b>Als CSV exportieren</b> lädt eine Tabellendatei herunter.",
       "install": "Zum Installieren als PWA nutze „Zum Home-Bildschirm“ in deinem Browser (Safari unter iOS, Chrome unter Android / am Computer)."
     },
     "chordpro": {
