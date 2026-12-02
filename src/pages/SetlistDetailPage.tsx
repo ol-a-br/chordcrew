@@ -132,6 +132,16 @@ export default function SetlistDetailPage() {
     return hasFilter ? all : all.sort((a, b) => (b.accessedAt ?? 0) - (a.accessedAt ?? 0)).slice(0, 12)
   }, [editMode, searchQuery, filterBookId, filterTags.join(','), setlist?.sharedTeamId, showPersonalSongs])
 
+  // Close the export menu on outside click
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const onDown = (e: PointerEvent) => {
+      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
+  }, [exportMenuOpen])
+
   if (setlist === undefined) return <div className="p-8 text-ink-muted">{t('common.loading')}</div>
   if (!setlist) return <div className="p-8 text-ink-muted">{t('setlistDetail.notFound')}</div>
 
@@ -210,16 +220,6 @@ export default function SetlistDetailPage() {
       setTimeout(() => setRichCopied(false), 2000)
     }
   }
-
-  // Close the export menu on outside click
-  useEffect(() => {
-    if (!exportMenuOpen) return
-    const onDown = (e: PointerEvent) => {
-      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false)
-    }
-    document.addEventListener('pointerdown', onDown)
-    return () => document.removeEventListener('pointerdown', onDown)
-  }, [exportMenuOpen])
 
   const handleExportCsv = () => {
     setExportMenuOpen(false)
