@@ -93,6 +93,85 @@ export function splitRubyBase(lyrics: string, chord: string): [base: string, res
   return [lyrics, '']
 }
 
+// Minimum space between two chords on the same line, in em of the chord font.
+const CHORD_GAP_EM = 0.5
+
+/**
+ * Keep adjacent chords on a line apart: where a chord would touch or overlap
+ * the next one, add space before the next chord so the lyric spreads out.
+ *
+ * Browsers disagree on how wide a ruby is when its chord is wider than its
+ * lyric ("[Cmaj7/G]Na - [Am/G]me"): Chromium widens the ruby to the chord, so
+ * the next chord merely touches it ("Cmaj7/GAm/G"); WebKit (iPad) keeps the
+ * ruby as wide as the lyric and lets the chord run over the next chord (and
+ * ignores ruby-overhang:none). Measuring the rendered chords fixes both the
+ * same way. Layout-dependent, so it re-runs on resize, zoom and font load;
+ * each run first removes the space added by the previous one.
+ */
+export function spaceChords(container: HTMLElement): void {
+  container.querySelectorAll<HTMLElement>('[data-chord-gap]').forEach(el => {
+    el.style.marginRight = el.dataset.chordGap ?? ''
+    delete el.dataset.chordGap
+  })
+  // Neither engine reports a chord's real width: WebKit stretches the <rt> box
+  // across the lyric below it, Chromium stretches the rt's last text run the
+  // same way. So each distinct chord is measured once in a hidden span with the
+  // rt's classes (`.chord` styles match `ruby rt`), and placed at the left edge
+  // of its rt's first text run — with ruby-align:start that edge is exact.
+  const measurer = document.createElement('span')
+  measurer.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden;white-space:nowrap'
+  container.appendChild(measurer)
+  const widths = new Map<string, number>()
+  const range = document.createRange()
+  const chordBox = (rt: HTMLElement) => {
+    const key = `${rt.className}|${rt.innerHTML}`
+    let width = widths.get(key)
+    if (width === undefined) {
+      measurer.className = rt.className
+      measurer.innerHTML = rt.innerHTML
+      width = measurer.getBoundingClientRect().width
+      widths.set(key, width)
+    }
+    range.selectNodeContents(rt)
+    const box = rt.getBoundingClientRect()
+    const left = range.getClientRects()[0]?.left ?? box.left
+    return { left, right: left + width, top: box.top, height: box.height, width }
+  }
+  try {
+    // Added space can re-wrap a line and bring two other chords together, so
+    // repeat until nothing touches (a couple of passes in practice).
+    for (let pass = 0; pass < 3; pass++) {
+      const fixes: Array<[el: HTMLElement, px: number]> = []
+      container.querySelectorAll<HTMLElement>('.row.lyric-row').forEach(row => {
+        const rts = Array.from(row.querySelectorAll<HTMLElement>(':scope > ruby > rt'))
+        let prev = rts[0] && chordBox(rts[0])
+        for (let i = 1; i < rts.length; i++) {
+          const cur = chordBox(rts[i])
+          const a = prev
+          prev = cur
+          if (!a?.width || !cur.width || !a.height) continue         // hidden (lyrics-only)
+          if (Math.abs(a.top - cur.top) > a.height / 2) continue    // next line
+          const gap = parseFloat(getComputedStyle(rts[i - 1]).fontSize) * CHORD_GAP_EM
+          const missing = a.right + gap - cur.left
+          if (missing <= 0.5) continue
+          // The space goes on whatever sits right before the next chord's ruby:
+          // the previous ruby or the plain lyric text following it.
+          let before = rts[i].parentElement?.previousElementSibling as HTMLElement | null
+          while (before?.tagName === 'WBR') before = before.previousElementSibling as HTMLElement | null
+          if (before) fixes.push([before, parseFloat(getComputedStyle(before).marginRight) + missing])
+        }
+      })
+      if (fixes.length === 0) break
+      fixes.forEach(([el, px]) => {
+        if (el.dataset.chordGap === undefined) el.dataset.chordGap = el.style.marginRight
+        el.style.marginRight = `${px}px`
+      })
+    }
+  } finally {
+    measurer.remove()
+  }
+}
+
 /** Split a chord name into root + quality + bass. E.g. "Dsus4/A" → {root:"D", quality:"sus4", bass:"/A"}
  *  Parenthesized modifiers are normalised: "D(4)" → {root:"D", quality:"4", bass:""}
  */
@@ -469,6 +548,36 @@ export function SongRenderer({
       }
     }
   }, [html, songKey, tempo, transposeOffset])
+
+  // ── Chord spacing (layout-dependent — see spaceChords) ─────────────────────
+  // Runs after the DOM pass above (effects run in declaration order) and again
+  // whenever the layout can change: zoom, columns, lyrics-only, container width
+  // and the web fonts finishing loading (chord widths change with the font).
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    let frame = 0
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => spaceChords(container))
+    }
+    spaceChords(container)
+    let cancelled = false
+    document.fonts?.ready.then(() => { if (!cancelled) schedule() })
+    let lastWidth = container.clientWidth
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      // Only width changes re-wrap lines; the height changes with our own spacing.
+      if (container.clientWidth === lastWidth) return
+      lastWidth = container.clientWidth
+      schedule()
+    })
+    observer?.observe(container)
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+      observer?.disconnect()
+    }
+  }, [html, songKey, tempo, transposeOffset, fontScale, columns, lyricsOnly, pageFlip])
 
   return (
     <>

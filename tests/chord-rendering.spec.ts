@@ -193,7 +193,9 @@ test.describe('Chord rendering — chord-only rows must have visible spacing', (
       const row = Array.from(document.querySelectorAll('.row')).find(r => lyricsOf(r).includes('Line one'))
       if (!row) return { found: false }
       const rubies = Array.from(row.querySelectorAll('ruby'))
-      const marginRights = rubies.map(r => (r as HTMLElement).style.marginRight)
+      // The margin before spaceChords() added any chord-collision spacing
+      // (that pass saves the original value in data-chord-gap).
+      const marginRights = rubies.map(r => (r as HTMLElement).dataset.chordGap ?? (r as HTMLElement).style.marginRight)
       return { found: true, joinedLyrics: lyricsOf(row), marginRights }
     })
 
@@ -202,6 +204,76 @@ test.describe('Chord rendering — chord-only rows must have visible spacing', (
     // The chord-only-row fix (margin-right between chords) must never apply
     // to a row that has real lyrics.
     expect(result.marginRights?.every(m => m === '')).toBe(true)
+  })
+})
+
+// ─── Adjacent chords never touch or overlap ──────────────────────────────────
+// iPad (WebKit) keeps a ruby as wide as its lyric and lets a wider chord run
+// over the next chord ("[(Cmaj7/G)]Na - [Am/G]me" drew Cmaj7/G on top of Am/G);
+// Chromium widens the ruby but leaves the chords touching ("Cmaj7/GAm/GF").
+// SongRenderer's spaceChords() measures the chords and spreads the lyric.
+// Run in both engines: --project=chromium and --project=ipad.
+
+const COLLISION_SONG = `{title: Du gewannst für uns die Siegeskron}
+{key: C}
+
+[Vers 1]
+Du ge - [C]wannst für [F]uns die [(C/E)]Sie - [(Dm7)]ges - [C/E]kron  [(G7/D)] [C/E]
+Trium - [Dm7]phiertest [G]über Sünd' und [C2]Tod [C] [Esus/B]  [E7/B]
+[Am]Dein [(Cmaj7/G)]Na - [Am/G]me [F]hoch erhöht klingt [C2/G]durch
+
+[Chorus]
+[G]Voller [Em7]Herrlichkeit und [Am7]Pracht  [Am7/G]
+[Fmaj7]Nichts ist ver - [Esus]gleichbar [E/G#]diesem [Am]Namen [Am/E]groß an [Am/G]Macht
+Du [(Em7)]bist  [F]Jesus, du bist [Dm7]Herr      [G]
+`
+
+test.describe('Chord rendering — adjacent chords keep apart', () => {
+  test('no two chords on a line touch or overlap in performance mode', async ({ page }) => {
+    await waitForApp(page)
+    const { songId } = await seedSong(page, COLLISION_SONG, 'Collision Test')
+    await page.goto(`/perform/${songId}`)
+    await page.locator('.chordpro-output ruby').first().waitFor({ state: 'visible', timeout: 15_000 })
+    await page.evaluate(() => document.fonts.ready)
+    await page.waitForTimeout(300)
+
+    const result = await page.evaluate(() => {
+      // Neither engine reports a chord's own width (the rt box / its last text
+      // run stretch across the lyric), so measure a hidden copy of each chord.
+      const out = document.querySelector<HTMLElement>('.chordpro-output')!
+      const probe = document.createElement('span')
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap'
+      out.appendChild(probe)
+      const box = (rt: HTMLElement) => {
+        probe.className = rt.className
+        probe.innerHTML = rt.innerHTML
+        const range = document.createRange()
+        range.selectNodeContents(rt)
+        const left = range.getClientRects()[0].left
+        return { left, right: left + probe.getBoundingClientRect().width, top: rt.getBoundingClientRect().top }
+      }
+      const tooClose: string[] = []
+      out.querySelectorAll('.row').forEach(row => {
+        // Lyrics before a line's first chord sit in a ruby with an empty rt.
+        const rts = Array.from(row.querySelectorAll<HTMLElement>(':scope > ruby > rt'))
+          .filter(rt => rt.textContent?.trim())
+        for (let i = 1; i < rts.length; i++) {
+          const a = box(rts[i - 1]), b = box(rts[i])
+          if (Math.abs(a.top - b.top) > 4) continue
+          const gap = b.left - a.right
+          if (gap < 3) tooClose.push(`${rts[i - 1].textContent}|${rts[i].textContent}: ${gap.toFixed(1)}px`)
+        }
+      })
+      probe.remove()
+      // "[G]Voller [Em7]Herrlichkeit": G is far narrower than "Voller " — a
+      // line with room must not be spread out.
+      const voller = Array.from(out.querySelectorAll<HTMLElement>('ruby'))
+        .find(r => r.firstChild?.textContent?.startsWith('Voller'))
+      return { tooClose, vollerSpaced: voller?.dataset.chordGap !== undefined }
+    })
+
+    expect(result.tooClose, 'chord pairs closer than 3px').toEqual([])
+    expect(result.vollerSpaced, 'a chord with room must not get extra space').toBe(false)
   })
 })
 
