@@ -341,6 +341,14 @@
       "genericChrome": "<b>Chrome / Edge:</b> address bar install icon or browser menu → Install",
       "genericIos": "<b>Safari (iOS):</b> Share → Add to Home Screen",
       "genericMac": "<b>Safari (macOS):</b> File → Add to Dock"
+    },
+    "diag": {
+      "title": "Diagnostics",
+      "hint": "Recent ChurchTools and sync events on this device. If something doesn't work, copy this log into your bug report. It contains no passwords or tokens.",
+      "empty": "No events recorded yet.",
+      "copy": "Copy log",
+      "copied": "Copied",
+      "clear": "Clear"
     }
   },
   "sync": {

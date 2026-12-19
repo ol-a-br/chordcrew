@@ -7,6 +7,7 @@ import { Button } from '@/components/shared/Button'
 import { useSync } from '@/sync/SyncContext'
 import { useChurchTools } from '@/churchtools/ChurchToolsContext'
 import { MidiSettingsSection } from '@/components/midi/MidiSettingsSection'
+import { DiagnosticsSection } from '@/components/settings/DiagnosticsSection'
 import { LANGUAGES, type LanguageCode } from '@/i18n'
 import type { AppSettings } from '@/types'
 import { DEFAULT_SETTINGS } from '@/types'
@@ -404,6 +405,9 @@ export default function SettingsPage() {
           )}
         </div>
       </section>
+
+      {/* Diagnostics — ChurchTools + sync event log for bug reports */}
+      <DiagnosticsSection />
 
       {/* Danger zone */}
       <section>

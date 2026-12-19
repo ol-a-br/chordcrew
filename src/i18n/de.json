@@ -341,6 +341,14 @@
       "genericChrome": "<b>Chrome / Edge:</b> Installationssymbol in der Adressleiste oder Browsermenü → Installieren",
       "genericIos": "<b>Safari (iOS):</b> Teilen → Zum Home-Bildschirm",
       "genericMac": "<b>Safari (macOS):</b> Ablage → Zum Dock hinzufügen"
+    },
+    "diag": {
+      "title": "Diagnose",
+      "hint": "Letzte ChurchTools- und Sync-Ereignisse auf diesem Gerät. Wenn etwas nicht funktioniert, kopiere dieses Protokoll in deine Fehlermeldung. Es enthält keine Passwörter oder Tokens.",
+      "empty": "Noch keine Ereignisse aufgezeichnet.",
+      "copy": "Protokoll kopieren",
+      "copied": "Kopiert",
+      "clear": "Leeren"
     }
   },
   "sync": {
