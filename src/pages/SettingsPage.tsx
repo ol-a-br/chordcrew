@@ -23,14 +23,30 @@ export default function SettingsPage() {
   const { status, pendingCount, lastSync, error: syncError, syncNow } = useSync()
   const {
     isConfigured, personName, categories,
-    verifying, verifyError,
-    baseUrl, saveTokenAndVerify, disconnect, setBaseUrl, setCategoryId, categoryId,
+    checking, connectionError, verifying, verifyError, ctSyncError,
+    baseUrl, saveTokenAndVerify, recheckConnection, disconnect, setBaseUrl, setCategoryId, categoryId,
   } = useChurchTools()
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [capturingKey, setCapturingKey] = useState<'next' | 'prev' | null>(null)
   const [ctUrlInput, setCtUrlInput] = useState('')
   const [ctTokenInput, setCtTokenInput] = useState('')
   const [showTokenField, setShowTokenField] = useState(false)
+  const [ctUrlError, setCtUrlError] = useState(false)
+
+  // The field closes only when the token was verified — on failure it stays
+  // open so the error (rendered inside it) is visible and the user can retry.
+  const submitCtToken = async () => {
+    if (!ctTokenInput.trim() || verifying) return
+    if (await saveTokenAndVerify(ctTokenInput)) {
+      setCtTokenInput('')
+      setShowTokenField(false)
+    }
+  }
+
+  const saveCtUrl = async () => {
+    const ok = await setBaseUrl(ctUrlInput)
+    setCtUrlError(!ok)
+  }
 
   // PWA install state
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null)
@@ -306,7 +322,8 @@ export default function SettingsPage() {
               <input
                 type="url"
                 value={ctUrlInput}
-                onChange={e => setCtUrlInput(e.target.value)}
+                onChange={e => { setCtUrlInput(e.target.value); setCtUrlError(false) }}
+                onKeyDown={e => { if (e.key === 'Enter' && ctUrlInput.trim()) saveCtUrl() }}
                 placeholder="https://mychurch.church.tools"
                 className="flex-1 bg-surface-2 rounded-lg px-3 py-1.5 text-sm text-ink placeholder:text-ink-faint border border-surface-3 focus:outline-none focus:ring-1 focus:ring-chord/50"
               />
@@ -314,16 +331,24 @@ export default function SettingsPage() {
                 variant="ghost"
                 size="sm"
                 disabled={!ctUrlInput.trim() || ctUrlInput === baseUrl}
-                onClick={() => setBaseUrl(ctUrlInput.trim())}
+                onClick={saveCtUrl}
               >
                 {t('common.save')}
               </Button>
             </div>
+            {ctUrlError && (
+              <p className="text-xs text-red-400 leading-relaxed" role="alert">{t('settings.ct.urlInvalid')}</p>
+            )}
           </div>
 
           {/* Connection status */}
           {baseUrl && (
-            isConfigured && personName ? (
+            isConfigured && checking && !personName ? (
+              <div className="flex items-center gap-2 text-sm text-ink-muted">
+                <RefreshCw size={13} className="animate-spin" />
+                {t('settings.ct.checking')}
+              </div>
+            ) : isConfigured && personName ? (
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-sm">
                   <span className="w-2 h-2 rounded-full bg-green-500" />
@@ -336,11 +361,22 @@ export default function SettingsPage() {
               </div>
             ) : (
               <div className="space-y-2">
+                {isConfigured && connectionError && !showTokenField && (
+                  <CtProblemText title={t('settings.ct.savedTokenFailed')} problem={connectionError} />
+                )}
                 {!showTokenField ? (
-                  <Button variant="ghost" size="sm" onClick={() => setShowTokenField(true)}>
-                    <LogIn size={13} />
-                    {t('settings.ct.enterToken')}
-                  </Button>
+                  <div className="flex gap-2">
+                    <Button variant="ghost" size="sm" onClick={() => setShowTokenField(true)}>
+                      <LogIn size={13} />
+                      {t('settings.ct.enterToken')}
+                    </Button>
+                    {isConfigured && connectionError && (
+                      <Button variant="ghost" size="sm" onClick={recheckConnection}>
+                        <RefreshCw size={13} />
+                        {t('settings.ct.retry')}
+                      </Button>
+                    )}
+                  </div>
                 ) : (
                   <div className="space-y-2">
                     <p className="text-xs text-ink-muted leading-relaxed">
@@ -354,26 +390,16 @@ export default function SettingsPage() {
                       value={ctTokenInput}
                       onChange={e => setCtTokenInput(e.target.value)}
                       placeholder={t('settings.ct.tokenPlaceholder')}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' && ctTokenInput.trim()) {
-                          saveTokenAndVerify(ctTokenInput)
-                          setCtTokenInput('')
-                          setShowTokenField(false)
-                        }
-                      }}
+                      onKeyDown={e => { if (e.key === 'Enter') submitCtToken() }}
                       className="w-full bg-surface-2 rounded-lg px-3 py-1.5 text-sm font-mono border border-surface-3 focus:outline-none focus:ring-1 focus:ring-chord/50"
                     />
-                    {verifyError && (
-                      <p className="text-xs text-red-400 leading-relaxed">{verifyError}</p>
+                    {verifyError && !verifying && (
+                      <CtProblemText title={t('settings.ct.verifyFailedTitle')} problem={verifyError} />
                     )}
                     <div className="flex gap-2">
                       <Button
                         variant="primary" size="sm"
-                        onClick={() => {
-                          saveTokenAndVerify(ctTokenInput)
-                          setCtTokenInput('')
-                          setShowTokenField(false)
-                        }}
+                        onClick={submitCtToken}
                         disabled={verifying || !ctTokenInput.trim()}
                       >
                         {verifying ? t('settings.ct.verifying') : t('settings.ct.saveVerify')}
@@ -386,6 +412,11 @@ export default function SettingsPage() {
                 )}
               </div>
             )
+          )}
+
+          {/* Song sync from ChurchTools (runs on app start and after connecting) */}
+          {isConfigured && personName && ctSyncError && (
+            <CtProblemText title={t('settings.ct.songSyncFailed')} problem={ctSyncError} />
           )}
 
           {/* Category picker */}
@@ -545,6 +576,16 @@ export default function SettingsPage() {
           </Row>
         </div>
       </section>
+    </div>
+  )
+}
+
+/** A ChurchTools error: what happened + what to do, and the technical detail for bug reports. */
+function CtProblemText({ title, problem }: { title: string; problem: { message: string; detail?: string } }) {
+  return (
+    <div className="text-xs leading-relaxed space-y-0.5" role="alert">
+      <p className="text-red-400"><strong>{title}</strong> {problem.message}</p>
+      {problem.detail && <p className="text-ink-faint font-mono break-all">{problem.detail}</p>}
     </div>
   )
 }

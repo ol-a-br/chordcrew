@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures'
-import type { Page } from '@playwright/test'
+import { chooseAccountInEmulatorWidget } from './helpers'
 
 /**
  * Regression test for "Google sign-in brings me back to the language screen".
@@ -14,20 +14,6 @@ import type { Page } from '@playwright/test'
 const LANGUAGE_PROMPT = 'Choose your language / Sprache wählen'
 const SIGN_IN_TITLE   = 'Sign in to unlock sync & teams'
 const TUTORIAL_SLIDE1 = 'Your song library'
-
-async function chooseAccountInEmulatorWidget(page: Page) {
-  // We really left the app: the emulator's fake Google account chooser
-  await expect(page).toHaveURL(/127\.0\.0\.1:9099\/emulator\/auth\/handler/)
-  await page.waitForLoadState('load')
-  // On a slow device the first tap can land before the widget's script has
-  // attached its handlers — retry until the add-account form is open.
-  await expect(async () => {
-    await page.locator('#add-account-button').click()
-    await expect(page.locator('#autogen-button')).toBeVisible({ timeout: 3_000 })
-  }).toPass({ timeout: 30_000 })
-  await page.locator('#autogen-button').click()
-  await page.locator('#sign-in').click()
-}
 
 test('fresh device: onboarding resumes at the tutorial after Google redirect sign-in', async ({ page }) => {
   await page.goto('/')

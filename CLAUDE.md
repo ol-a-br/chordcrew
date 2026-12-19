@@ -187,6 +187,10 @@ Do not add `env(safe-area-inset-top)` to the AppShell root `<div>` — it would 
 
 Opening a song in Viewer or Performance mode sends its rig (`{x_kemper_rig: 17 | 6.2}`) and tempo (`{tempo}`) to the Web MIDI output chosen in Settings → MIDI (per-device settings, never synced; rig and tempo each have their own on/off switch). All songs' rigs can be checked and bulk-edited in the `/midi/rigs` table. Tempo defaults to an exact NRPN write of Kemper Rig Tempo (page 4, param 0, BPM × 64). The send path must stay stage-safe: no UI or toasts, never throws, and `getMidiAccess(true)` (which may show the permission prompt) is only called from Settings. Safari/iOS has no Web MIDI — everything no-ops there. On iPad/iPhone it works in the **Web MIDI Browser** app, whose injected polyfill is non-standard: `requestMIDIAccess()` returns a non-chainable thenable (wrap it in a real Promise), port maps aren't iterable (use `forEach`, never spread), and port ids are numbers (always `String(id)`); BLE endpoints like the WIDI are named "Bluetooth". Keep E2E test MIDI-9 passing — see `docs/midi-kemper.md` §4.1. See REQ-MIDI in `docs/requirements.md` and `docs/midi-kemper.md`.
 
+## ChurchTools errors & diagnostics
+
+Every ChurchTools call goes through `ctRequest()` in `src/churchtools/api.ts` (timeout, App Check without blocking). Failures throw `CtApiError` (`src/churchtools/ctErrors.ts`), whose `message` says what to do and whose `detail` says which hop failed: network, the `ctProxy` function (`{ error }` body), or ChurchTools (`{ message, messageKey }` body). Settings must keep a CT error visible until the user acts. Never close the token field before the verification result is known. ChurchTools and sync failures go to the on-device log (`logDiag`, `src/utils/diagLog.ts`, shown in Settings → Diagnostics) because iPads have no usable console. Server side, `ctProxy` logs one `jsonPayload.message="ctProxy"` line per request with status and ChurchTools' `ctMessageKey`. Never log tokens or payloads.
+
 ## Sync architecture
 
 See `src/sync/CLAUDE.md` for implementation details (SyncContext shape, stripUndefined, team dual-write).

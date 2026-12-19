@@ -314,7 +314,13 @@
       "tokenPlaceholder": "Login-Token einfügen…",
       "verifying": "Prüfe…",
       "saveVerify": "Speichern & prüfen",
-      "defaultCategory": "Standard-Songkategorie"
+      "defaultCategory": "Standard-Songkategorie",
+      "urlInvalid": "Gib deine ChurchTools-Adresse in der Form https://deinegemeinde.church.tools ein — die Adresse, mit der du dich bei ChurchTools anmeldest.",
+      "checking": "Prüfe ChurchTools-Verbindung…",
+      "savedTokenFailed": "Der gespeicherte Login-Token konnte nicht geprüft werden.",
+      "retry": "Erneut versuchen",
+      "verifyFailedTitle": "Verbindung fehlgeschlagen.",
+      "songSyncFailed": "Songs aus ChurchTools konnten nicht geladen werden."
     },
     "data": "Daten",
     "clearDataHint": "Alle lokalen Daten löschen. Das kann nicht rückgängig gemacht werden, außer du hast vorher in die Cloud synchronisiert.",
@@ -822,7 +828,19 @@
     "uploadNothing": "Hochladen (nichts zu tun)",
     "signInRequired": "Melde dich bei ChordCrew an, um ChurchTools zu nutzen.",
     "verifyFailed": "Prüfung fehlgeschlagen",
-    "proxyUnreachable": "Der Proxy ist nicht erreichbar — ist die App deployt bzw. läuft der Functions-Emulator?"
+    "errors": {
+      "network": "Der ChordCrew-Server ist nicht erreichbar ({{reason}}). Prüfe die Internetverbindung dieses Geräts und versuche es erneut.",
+      "timeout": "Keine Antwort von ChurchTools innerhalb von {{seconds}} Sekunden. Versuche es gleich noch einmal.",
+      "appSession": "Deine ChordCrew-Anmeldung ist abgelaufen. Melde dich bei ChordCrew ab und wieder an und versuche es dann erneut.",
+      "appCheck": "Der ChordCrew-Server konnte diese App nicht verifizieren. Lade die Seite neu und versuche es erneut.",
+      "badUrl": "Die Gemeinde-URL wird nicht akzeptiert. Sie muss so aussehen: https://deinegemeinde.church.tools.",
+      "unreachable": "ChurchTools unter {{url}} ist nicht erreichbar. Prüfe die Gemeinde-URL; stimmt sie, ist ChurchTools evtl. gerade nicht verfügbar.",
+      "tokenRejected": "ChurchTools hat den Login-Token abgelehnt ({{reason}}). Erstelle in ChurchTools einen neuen Login-Token und füge ihn hier ein.",
+      "forbidden": "Dein ChurchTools-Benutzer darf das nicht ({{reason}}). Bitte einen ChurchTools-Admin um die Berechtigung.",
+      "notFound": "ChurchTools unter {{url}} meldet „nicht gefunden“ für {{path}} ({{reason}}). Prüfe, ob die Gemeinde-URL die Adresse ist, mit der du dich bei ChurchTools anmeldest.",
+      "server": "ChurchTools meldet einen Serverfehler (HTTP {{status}}). Versuche es später erneut.",
+      "other": "Die ChurchTools-Anfrage ist fehlgeschlagen: {{reason}}"
+    }
   },
   "help": {
     "title": "Hilfe & Dokumentation",

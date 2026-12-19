@@ -314,7 +314,13 @@
       "tokenPlaceholder": "Paste login token…",
       "verifying": "Verifying…",
       "saveVerify": "Save & verify",
-      "defaultCategory": "Default song category"
+      "defaultCategory": "Default song category",
+      "urlInvalid": "Enter your ChurchTools address in the form https://yourchurch.church.tools — the address you use to sign in to ChurchTools.",
+      "checking": "Checking ChurchTools connection…",
+      "savedTokenFailed": "The saved login token could not be checked.",
+      "retry": "Retry",
+      "verifyFailedTitle": "Could not connect.",
+      "songSyncFailed": "Loading songs from ChurchTools failed."
     },
     "data": "Data",
     "clearDataHint": "Clear all local data. This cannot be undone unless you have synced to the cloud.",
@@ -822,7 +828,19 @@
     "uploadNothing": "Upload (nothing to do)",
     "signInRequired": "Sign in to ChordCrew to use ChurchTools.",
     "verifyFailed": "Verification failed",
-    "proxyUnreachable": "Could not reach the proxy — make sure the app is deployed or the Functions emulator is running."
+    "errors": {
+      "network": "ChordCrew's server could not be reached ({{reason}}). Check the internet connection on this device and try again.",
+      "timeout": "No answer from ChurchTools within {{seconds}} seconds. Try again in a moment.",
+      "appSession": "Your ChordCrew sign-in has expired. Sign out of ChordCrew, sign in again, then retry.",
+      "appCheck": "The ChordCrew server could not verify this app. Reload the page and try again.",
+      "badUrl": "The church URL is not accepted. It must look like https://yourchurch.church.tools.",
+      "unreachable": "ChurchTools at {{url}} could not be reached. Check the church URL; if it is right, ChurchTools may be down.",
+      "tokenRejected": "ChurchTools rejected the login token ({{reason}}). Create a new login token in ChurchTools and paste it here.",
+      "forbidden": "Your ChurchTools user is not allowed to do this ({{reason}}). Ask a ChurchTools admin for the permission.",
+      "notFound": "ChurchTools at {{url}} answered “not found” for {{path}} ({{reason}}). Check that the church URL is the address you use to sign in to ChurchTools.",
+      "server": "ChurchTools reported a server error (HTTP {{status}}). Try again later.",
+      "other": "The ChurchTools request failed: {{reason}}"
+    }
   },
   "help": {
     "title": "Help & Documentation",

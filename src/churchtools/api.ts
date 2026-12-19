@@ -2,6 +2,8 @@ import { getToken } from 'firebase/app-check'
 import { auth, appCheck } from '@/firebase'
 import type { CTSong, CTArrangement, CTEvent, CTCategory, CTAgenda } from './types'
 import i18n from '@/i18n'
+import { logDiag } from '@/utils/diagLog'
+import { CtApiError } from './ctErrors'
 
 // Keys the ChurchTools API accepts on arrangements
 const CT_VALID_KEYS = new Set([
@@ -10,33 +12,99 @@ const CT_VALID_KEYS = new Set([
   'Fm', 'G', 'G#m', 'Gb', 'Gm',
 ])
 
-// All browser calls go through the /ct-api proxy (Firebase Function) to avoid CORS.
-// The proxy validates the target hostname ends in .church.tools and forwards the request.
-function endpoint(_baseUrl: string, path: string): string {
-  return `/ct-api${path}`
+/** ChurchTools REST response envelope; each caller casts `data` to its type. */
+type CtResponse = { data: any; meta?: { pagination?: { lastPage?: number } } }
+
+// A request that hangs (proxy cold start, ChurchTools down) must end in a
+// visible error instead of a spinner that never stops.
+const REQUEST_TIMEOUT_MS = 25_000
+// App Check (reCAPTCHA) can stall on flaky networks; the proxy doesn't enforce
+// it yet, so continue without a token rather than wait.
+const APP_CHECK_TIMEOUT_MS = 5_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([promise, new Promise<null>(resolve => setTimeout(() => resolve(null), ms))])
 }
 
 // The proxy only serves signed-in ChordCrew users: the Firebase ID token goes
 // in its own header because Authorization carries the ChurchTools login token.
 async function headers(baseUrl: string, token: string): Promise<HeadersInit> {
   const idToken = await auth?.currentUser?.getIdToken()
-  if (!idToken) throw new Error(i18n.t('ct.signInRequired'))
+  if (!idToken) {
+    logDiag('churchtools', 'error', 'Not signed in to ChordCrew — ChurchTools requests need a Firebase sign-in')
+    throw new Error(i18n.t('ct.signInRequired'))
+  }
   // Plain fetch() doesn't attach App Check like the Firebase SDKs do.
-  const appCheckToken = appCheck ? (await getToken(appCheck).catch(() => null))?.token : undefined
+  const appCheckResult = appCheck
+    ? await withTimeout(getToken(appCheck).catch((err: unknown) => {
+        logDiag('churchtools', 'warn', 'App Check token unavailable', err)
+        return null
+      }), APP_CHECK_TIMEOUT_MS)
+    : null
+  if (appCheck && !appCheckResult) logDiag('churchtools', 'warn', 'Continuing without App Check token')
   return {
     'Content-Type': 'application/json',
     'Authorization': `Login ${token}`,
     'X-CT-Base-URL': baseUrl,
     'X-Firebase-ID-Token': idToken,
-    ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+    ...(appCheckResult?.token ? { 'X-Firebase-AppCheck': appCheckResult.token } : {}),
   }
 }
 
-async function checkResponse(res: Response): Promise<void> {
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    throw new Error(body.message || body.translatedMessage || `HTTP ${res.status}`)
+/**
+ * Every ChurchTools call: browser → /ct-api proxy (Firebase Function, avoids
+ * CORS; it validates the target is *.church.tools) → ChurchTools REST API.
+ * Throws CtApiError with a user-facing message; logs every failure to the
+ * diagnostics log (Settings → Diagnostics). Returns the parsed JSON body.
+ */
+async function ctRequest<T = CtResponse>(
+  baseUrl: string,
+  token: string,
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const ctx = { method, path, baseUrl }
+  const started = Date.now()
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  let res: Response
+  try {
+    res = await fetch(`/ct-api${path}`, {
+      method,
+      headers: await headers(baseUrl, token),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: controller.signal,
+    })
+  } catch (err) {
+    if (!(err instanceof TypeError) && !(err instanceof DOMException)) throw err  // e.g. signInRequired
+    const error = controller.signal.aborted
+      ? new CtApiError({ kind: 'timeout', seconds: REQUEST_TIMEOUT_MS / 1000 }, ctx)
+      // Chrome: "Failed to fetch", Safari: "Load failed", Firefox: "NetworkError…"
+      : new CtApiError({ kind: 'network', reason: err.message }, ctx)
+    logDiag('churchtools', 'error', error.detail, `after ${Date.now() - started} ms, online=${navigator.onLine}`)
+    throw error
+  } finally {
+    clearTimeout(timer)
   }
+
+  const text = await res.text().catch(() => '')
+  let json: Record<string, unknown> | null = null
+  try { json = text ? JSON.parse(text) : null } catch { /* not JSON — e.g. an HTML error page */ }
+
+  if (!res.ok) {
+    const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+    const error = new CtApiError({
+      kind: 'http',
+      status: res.status,
+      proxyError: str(json?.error),
+      ctMessage: str(json?.translatedMessage) ?? str(json?.message),
+      ctMessageKey: str(json?.messageKey),
+    }, ctx)
+    logDiag('churchtools', 'error', error.detail, json ? undefined : `non-JSON body: ${text.slice(0, 120)}`)
+    throw error
+  }
+  return (json ?? {}) as T
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
@@ -45,9 +113,7 @@ export async function ctWhoAmI(
   baseUrl: string,
   token: string,
 ): Promise<{ id: number; firstName: string; lastName: string }> {
-  const res = await fetch(endpoint(baseUrl, '/whoami'), { headers: await headers(baseUrl, token) })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'GET', '/whoami')
   return {
     id: data.data.id,
     firstName: data.data.firstName ?? '',
@@ -61,11 +127,7 @@ export async function ctGetAllSongs(baseUrl: string, token: string): Promise<CTS
   const songs: CTSong[] = []
   let page = 1
   for (;;) {
-    const res = await fetch(endpoint(baseUrl, `/songs?limit=100&page=${page}`), {
-      headers: await headers(baseUrl, token),
-    })
-    await checkResponse(res)
-    const data = await res.json()
+    const data = await ctRequest(baseUrl, token, 'GET', `/songs?limit=100&page=${page}`)
     songs.push(...(data.data as CTSong[]))
     if (page >= (data.meta?.pagination?.lastPage ?? 1)) break
     page++
@@ -78,19 +140,13 @@ export async function ctCreateSong(
   token: string,
   song: { name: string; author?: string | null; ccli?: string | null; copyright?: string | null; categoryId: number },
 ): Promise<CTSong> {
-  const res = await fetch(endpoint(baseUrl, '/songs'), {
-    method: 'POST',
-    headers: await headers(baseUrl, token),
-    body: JSON.stringify({
-      name: song.name,
-      categoryId: song.categoryId,
-      ...(song.author ? { author: song.author } : {}),
-      ...(song.ccli ? { ccli: song.ccli } : {}),
-      ...(song.copyright ? { copyright: song.copyright } : {}),
-    }),
+  const data = await ctRequest(baseUrl, token, 'POST', '/songs', {
+    name: song.name,
+    categoryId: song.categoryId,
+    ...(song.author ? { author: song.author } : {}),
+    ...(song.ccli ? { ccli: song.ccli } : {}),
+    ...(song.copyright ? { copyright: song.copyright } : {}),
   })
-  await checkResponse(res)
-  const data = await res.json()
   return data.data as CTSong
 }
 
@@ -106,13 +162,7 @@ export async function ctCreateArrangement(
   if (arr.beat) body.beat = arr.beat
   if (arr.duration && arr.duration > 0) body.duration = arr.duration
 
-  const res = await fetch(endpoint(baseUrl, `/songs/${songId}/arrangements`), {
-    method: 'POST',
-    headers: await headers(baseUrl, token),
-    body: JSON.stringify(body),
-  })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'POST', `/songs/${songId}/arrangements`, body)
   return data.data as CTArrangement
 }
 
@@ -122,11 +172,7 @@ export async function ctGetEvents(baseUrl: string, token: string, date: string):
   const nextDay = new Date(date)
   nextDay.setDate(nextDay.getDate() + 1)
   const to = nextDay.toISOString().slice(0, 10)
-  const res = await fetch(endpoint(baseUrl, `/events?from=${date}&to=${to}&limit=50`), {
-    headers: await headers(baseUrl, token),
-  })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'GET', `/events?from=${date}&to=${to}&limit=50`)
   return (data.data as CTEvent[]).filter(e => !e.isCanceled)
 }
 
@@ -135,11 +181,7 @@ export async function ctGetEventAgendaSongs(
   token: string,
   eventId: number,
 ): Promise<CTSong[]> {
-  const res = await fetch(endpoint(baseUrl, `/events/${eventId}/agenda/songs`), {
-    headers: await headers(baseUrl, token),
-  })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'GET', `/events/${eventId}/agenda/songs`)
   return data.data as CTSong[]
 }
 
@@ -150,24 +192,16 @@ export async function ctAddAgendaItem(
   arrangementId: number,
   note?: string,
 ): Promise<void> {
-  const res = await fetch(endpoint(baseUrl, `/events/${eventId}/agenda/items`), {
-    method: 'POST',
-    headers: await headers(baseUrl, token),
-    body: JSON.stringify({
-      type: 'song',
-      arrangementId,
-      ...(note ? { note } : {}),
-    }),
+  await ctRequest(baseUrl, token, 'POST', `/events/${eventId}/agenda/items`, {
+    type: 'song',
+    arrangementId,
+    ...(note ? { note } : {}),
   })
-  await checkResponse(res)
 }
 
 export async function ctGetAgenda(baseUrl: string, token: string, eventId: number): Promise<CTAgenda> {
-  const res = await fetch(endpoint(baseUrl, `/events/${eventId}/agenda`), {
-    headers: await headers(baseUrl, token),
-  })
-  await checkResponse(res)
-  return (await res.json()).data as CTAgenda
+  const data = await ctRequest(baseUrl, token, 'GET', `/events/${eventId}/agenda`)
+  return data.data as CTAgenda
 }
 
 // PUT full agenda — the only documented way to control item positions.
@@ -211,24 +245,15 @@ export async function ctPutAgendaWithSection(
     ...items.slice(insertAfterIndex + 1).map(toPayload),
   ]
 
-  const res = await fetch(endpoint(baseUrl, `/events/${eventId}/agenda`), {
-    method: 'PUT',
-    headers: await headers(baseUrl, token),
-    body: JSON.stringify({
-      calendarId: agenda.calendarId,
-      eventStartPosition: agenda.eventStartPosition ?? 0,
-      items: putItems,
-    }),
+  await ctRequest(baseUrl, token, 'PUT', `/events/${eventId}/agenda`, {
+    calendarId: agenda.calendarId,
+    eventStartPosition: agenda.eventStartPosition ?? 0,
+    items: putItems,
   })
-  await checkResponse(res)
 }
 
 export async function ctDeleteSong(baseUrl: string, token: string, songId: number): Promise<void> {
-  const res = await fetch(endpoint(baseUrl, `/songs/${songId}`), {
-    method: 'DELETE',
-    headers: await headers(baseUrl, token),
-  })
-  await checkResponse(res)
+  await ctRequest(baseUrl, token, 'DELETE', `/songs/${songId}`)
 }
 
 export async function ctUpdateSong(
@@ -242,13 +267,7 @@ export async function ctUpdateSong(
   if ('author' in patch) body.author = patch.author ?? ''
   if ('ccli' in patch) body.ccli = patch.ccli ?? ''
   if ('copyright' in patch) body.copyright = patch.copyright ?? ''
-  const res = await fetch(endpoint(baseUrl, `/songs/${songId}`), {
-    method: 'PATCH',
-    headers: await headers(baseUrl, token),
-    body: JSON.stringify(body),
-  })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'PATCH', `/songs/${songId}`, body)
   return data.data as CTSong
 }
 
@@ -276,13 +295,7 @@ export async function ctPutSong(
       tempo: a.tempo,
     })),
   }
-  const res = await fetch(endpoint(baseUrl, `/songs/${song.id}`), {
-    method: 'PUT',
-    headers: await headers(baseUrl, token),
-    body: JSON.stringify(body),
-  })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'PUT', `/songs/${song.id}`, body)
   return data.data as CTSong
 }
 
@@ -298,23 +311,13 @@ export async function ctUpdateArrangement(
   if (patch.tempo !== undefined) body.tempo = patch.tempo && patch.tempo > 0 ? patch.tempo : null
   if (patch.beat !== undefined) body.beat = patch.beat ?? null
   if (patch.duration !== undefined) body.duration = patch.duration && patch.duration > 0 ? patch.duration : null
-  const res = await fetch(endpoint(baseUrl, `/songs/${songId}/arrangements/${arrangementId}`), {
-    method: 'PATCH',
-    headers: await headers(baseUrl, token),
-    body: JSON.stringify(body),
-  })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'PATCH', `/songs/${songId}/arrangements/${arrangementId}`, body)
   return data.data as CTArrangement
 }
 
 // ── Masterdata ────────────────────────────────────────────────────────────────
 
 export async function ctGetSongCategories(baseUrl: string, token: string): Promise<CTCategory[]> {
-  const res = await fetch(endpoint(baseUrl, '/event/masterdata'), {
-    headers: await headers(baseUrl, token),
-  })
-  await checkResponse(res)
-  const data = await res.json()
+  const data = await ctRequest(baseUrl, token, 'GET', '/event/masterdata')
   return (data.data?.songCategories ?? []) as CTCategory[]
 }

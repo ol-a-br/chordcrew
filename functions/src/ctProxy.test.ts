@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { resolveTarget } from './ctProxy'
+import { resolveTarget, ctErrorSummary } from './ctProxy'
 
 // URL validation of the ChurchTools proxy. Runs with the normal unit tests
 // (npm run test:unit); the HTTP-level checks live in tests/firebase/ctProxy.test.ts.
@@ -35,5 +35,19 @@ describe('resolveTarget', () => {
   it.each(CASES)('%s', (_description, base, path, method, query, expected) => {
     const result = resolveTarget(base, path, method, query)
     expect('url' in result ? result.url : result.status).toBe(expected)
+  })
+})
+
+describe('ctErrorSummary', () => {
+  it('keeps only the ChurchTools message key and message', () => {
+    const body = JSON.stringify({
+      message: 'No valid token', translatedMessage: 'Die Session ist abgelaufen', messageKey: 'exception.unauthorized',
+      args: [], errors: [],
+    })
+    expect(ctErrorSummary(body)).toEqual({ ctMessageKey: 'exception.unauthorized', ctMessage: 'No valid token' })
+  })
+
+  it('summarises non-JSON bodies briefly', () => {
+    expect(ctErrorSummary('<html>502 Bad Gateway</html>')).toEqual({ ctMessage: 'non-JSON response: <html>502 Bad Gateway</html>' })
   })
 })
