@@ -373,8 +373,18 @@
       "synced": "Synchronisiert",
       "clickToSync": "{{label}} — zum Synchronisieren klicken"
     },
-    "entitiesFailed": "{{count}} Einträge konnten nicht synchronisiert werden",
-    "failed": "Synchronisation fehlgeschlagen"
+    "failed": "Synchronisation fehlgeschlagen",
+    "uploadFailed": "{{what}} konnte nicht hochgeladen werden: {{reason}}",
+    "teamFailed": "Team „{{team}}“ konnte nicht synchronisiert werden: {{reason}}",
+    "problems": "{{count}} Probleme beim Synchronisieren. Erstes: {{first}} — alle unter Einstellungen → Diagnose.",
+    "entity": {
+      "setlist": "Setliste „{{name}}“",
+      "song": "Song „{{name}}“",
+      "book": "Buch „{{name}}“",
+      "setlistItem": "Setlisten-Eintrag {{name}}",
+      "annotation": "Anmerkung {{name}}"
+    },
+    "repairFailed": "Einige ältere Daten konnten nicht hochgeladen werden: {{reason}}"
   },
   "onboarding": {
     "signInTitle": "Anmelden für Sync & Teams",

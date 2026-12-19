@@ -606,6 +606,8 @@ function SetlistRow({
     if (items.length > 0) {
       await db.setlistItems.bulkAdd(items.map(item => ({ ...item, id: generateId(), setlistId: newId })))
     }
+    // Without this the copy never reaches the cloud and other devices never see it
+    await markPending('setlist', newId)
     navigate(`/setlists/${newId}`)
   }
 

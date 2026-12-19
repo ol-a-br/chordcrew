@@ -25,27 +25,148 @@ import {
   query, where, limit,
 } from 'firebase/firestore'
 import { firestore } from '@/firebase'
-import { db } from '@/db'
+import { db, markPending } from '@/db'
 import i18n from '@/i18n'
 import { withAccessFields, canEditTeamContent } from '@/utils/teamAccess'
 import { normalizeSong } from '@/utils/songMeta'
-import type { Book, Song, Setlist, SetlistItem, Team, SongNote } from '@/types'
+import { logDiag } from '@/utils/diagLog'
+import type { Book, Song, Setlist, SetlistItem, Team, SongNote, SyncState } from '@/types'
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+interface TeamAccess {
+  myTeamIds: Set<string>
+  writableTeamIds: Set<string>
+}
+
+// Which teams this user belongs to (for team-scoped uploads). Firestore rules
+// only let owners and contributors write team content, so readers' local
+// copies of team songs/setlists are never pushed to the team space.
+async function loadTeamAccess(userId: string): Promise<TeamAccess> {
+  const allTeams = await db.teams.toArray()
+  const myTeams = allTeams.filter(t => t.ownerId === userId || t.members.some(m => m.userId === userId))
+  return {
+    myTeamIds: new Set(myTeams.map(t => t.id)),
+    writableTeamIds: new Set(myTeams.filter(t => canEditTeamContent(t, userId)).map(t => t.id)),
+  }
+}
+
+/** Firestore base path a setlist lives under: its team space, or the user's own. */
+function setlistBase(setlist: Setlist, userId: string, access: TeamAccess): string {
+  return setlist.sharedTeamId && access.myTeamIds.has(setlist.sharedTeamId)
+    ? `teams/${setlist.sharedTeamId}`
+    : `users/${userId}`
+}
+
+/**
+ * Name an entity for messages: `user` is localized ("Setlist „Sonntag“"),
+ * `log` is the English form with the id for the diagnostics log.
+ */
+async function describeEntity(entityType: SyncState['entityType'], entityId: string): Promise<{ user: string; log: string }> {
+  const name = entityType === 'setlist' ? (await db.setlists.get(entityId))?.name
+    : entityType === 'song' ? (await db.songs.get(entityId))?.title
+    : entityType === 'book' ? (await db.books.get(entityId))?.title
+    : undefined
+  return {
+    user: i18n.t(`sync.entity.${entityType}`, { name: name ?? entityId }),
+    log: `${entityType} “${name ?? '?'}” (${entityId})`,
+  }
+}
+
+function reasonOf(err: unknown): string {
+  if (!(err instanceof Error)) return String(err)
+  const code = (err as { code?: unknown }).code
+  return code ? `${String(code)}: ${err.message}` : err.message
+}
+
+/**
+ * Mark a sync state clean after its upload — unless the entity was edited
+ * again while the upload ran (markPending bumped localVersion). Overwriting
+ * that would drop the newer edit from the queue: it would never be uploaded.
+ */
+async function markClean(state: SyncState): Promise<void> {
+  await db.transaction('rw', db.syncStates, async () => {
+    const current = await db.syncStates.get(state.id)
+    if (current && (current.status !== state.status || current.localVersion !== state.localVersion)) return
+    await db.syncStates.put({ ...state, syncedVersion: state.localVersion, status: 'clean', updatedAt: Date.now() })
+  })
+}
+
+/** Replace a setlist's local slots with the ones stored under `base`. */
+async function pullSetlistItems(setlistId: string, base: string): Promise<void> {
+  const snap = await getDocs(query(collection(firestore!, base, 'setlistItems'), where('setlistId', '==', setlistId)))
+  const remote = snap.docs.map(d => d.data() as SetlistItem)
+  await db.transaction('rw', db.setlistItems, async () => {
+    await db.setlistItems.where('setlistId').equals(setlistId).delete()
+    if (remote.length > 0) await db.setlistItems.bulkPut(remote)
+  })
+}
+
+/**
+ * A setlist moved between "my setlists" and a team (or between teams) used to
+ * leave its old copy behind: other members of the old team kept seeing it,
+ * and a stale personal copy overwrote the moved one on every download. After
+ * uploading a setlist to `targetBase`, remove copies under the user's other
+ * writable bases. In a team space a deletion-log entry dated just before the
+ * move lets members drop their copy, while the moved (newer) copy survives.
+ */
+async function removeStaleSetlistCopies(
+  setlist: Setlist, targetBase: string, userId: string, access: TeamAccess,
+): Promise<void> {
+  const bases = [`users/${userId}`, ...[...access.writableTeamIds].map(id => `teams/${id}`)]
+  for (const base of bases) {
+    if (base === targetBase) continue
+    const ref = doc(firestore!, base, 'setlists', setlist.id)
+    if (!(await getDoc(ref)).exists()) continue
+    const items = await getDocs(query(collection(firestore!, base, 'setlistItems'), where('setlistId', '==', setlist.id)))
+    await Promise.all(items.docs.map(d => deleteDoc(d.ref)))
+    await deleteDoc(ref)
+    if (base.startsWith('teams/')) {
+      await setDoc(doc(firestore!, base, 'deletions', setlist.id),
+        { entityId: setlist.id, entityType: 'setlist', deletedAt: setlist.updatedAt - 1 })
+    }
+    logDiag('sync', 'info', `Removed old copy of moved setlist ${setlist.id} from ${base}`)
+  }
+}
+
+/**
+ * Safety net for setlists that never entered the sync queue (a write path
+ * that forgot markPending — e.g. the old "Duplicate" button). Such a setlist
+ * exists only on this device and no other device ever sees it. Runs every
+ * sync; a setlist without a sync state is queued if the cloud doesn't have it,
+ * otherwise just marked clean (team setlists downloaded from other members).
+ */
+async function queueUnsyncedSetlists(userId: string, access: TeamAccess): Promise<void> {
+  const setlists = await db.setlists.toArray()
+  const states = await db.syncStates.bulkGet(setlists.map(s => `setlist:${s.id}`))
+  for (let i = 0; i < setlists.length; i++) {
+    if (states[i]) continue
+    const setlist = setlists[i]
+    // Team setlists only for teams this user may write — never for a team they
+    // only read or have left (that would copy it into their personal space)
+    if (setlist.sharedTeamId && !access.writableTeamIds.has(setlist.sharedTeamId)) continue
+    const base = setlistBase(setlist, userId, access)
+    if ((await getDoc(doc(firestore!, base, 'setlists', setlist.id))).exists()) {
+      await db.syncStates.put({
+        id: `setlist:${setlist.id}`, entityType: 'setlist', entityId: setlist.id,
+        localVersion: 1, syncedVersion: 1, status: 'clean', updatedAt: Date.now(),
+      })
+    } else {
+      await markPending('setlist', setlist.id)
+      logDiag('sync', 'warn', `Setlist “${setlist.name}” (${setlist.id}) was never uploaded — queued for upload`)
+    }
+  }
+}
 
 // ─── Upload ───────────────────────────────────────────────────────────────────
 
-async function uploadPending(userId: string): Promise<void> {
+/** Upload every queued change. Returns one message per entity that failed; never throws. */
+async function uploadPending(userId: string, access: TeamAccess): Promise<string[]> {
   const pending = await db.syncStates.where('status').anyOf('pending', 'deleted').toArray()
-  if (pending.length === 0) return
+  if (pending.length === 0) return []
 
-  const errors: Error[] = []
-
-  // Find which teams this user belongs to (for team-scoped uploads). Firestore
-  // rules only let owners and contributors write team content, so readers'
-  // local copies of team songs/setlists are never pushed to the team space.
-  const allTeams = await db.teams.toArray()
-  const myTeams = allTeams.filter(t => t.ownerId === userId || t.members.some(m => m.userId === userId))
-  const myTeamIds = new Set(myTeams.map(t => t.id))
-  const writableTeamIds = new Set(myTeams.filter(t => canEditTeamContent(t, userId)).map(t => t.id))
+  const failures: string[] = []
+  const { myTeamIds, writableTeamIds } = access
 
   for (const state of pending) {
     const { entityType, entityId } = state
@@ -126,14 +247,19 @@ async function uploadPending(userId: string): Promise<void> {
           const remoteSnap = await getDoc(remoteRef)
           const remote = remoteSnap.exists() ? (remoteSnap.data() as Setlist) : null
 
+          const itemsBase = isTeam ? `teams/${entity.sharedTeamId}` : `users/${userId}`
+
           if (remote && remote.updatedAt > entity.updatedAt) {
-            // Remote setlist is newer — download it; items will be refreshed in downloadPersonal
+            // Remote setlist is newer — take it, slots included. The download
+            // pass would skip the slots: afterwards local and remote have the
+            // same updatedAt, so the team download sees nothing new.
             await db.setlists.put(stripUndefined({ ...remote, accessedAt: entity.accessedAt ?? remote.accessedAt }))
+            await pullSetlistItems(entityId, itemsBase)
+            logDiag('sync', 'info', `Setlist ${entityId} was changed on another device — kept the newer cloud version`)
           } else {
             await setDoc(remoteRef, stripUndefined(entity))
             const localItems = await db.setlistItems.where('setlistId').equals(entityId).toArray()
             const localItemIds = new Set(localItems.map(i => i.id))
-            const itemsBase = isTeam ? `teams/${entity.sharedTeamId}` : `users/${userId}`
             // Delete remote items that no longer exist locally (captures user deletions)
             const remoteItemsSnap = await getDocs(
               query(collection(firestore!, itemsBase, 'setlistItems'), where('setlistId', '==', entityId))
@@ -146,29 +272,19 @@ async function uploadPending(userId: string): Promise<void> {
             await Promise.all(localItems.map(item =>
               setDoc(doc(firestore!, itemsBase, 'setlistItems', item.id), stripUndefined(item))
             ))
+            await removeStaleSetlistCopies(entity, itemsBase, userId, access)
           }
         }
       }
 
-      await db.syncStates.put({
-        ...state,
-        syncedVersion: state.localVersion,
-        status: 'clean',
-        updatedAt: Date.now(),
-      })
+      await markClean(state)
     } catch (err) {
-      console.error(`Failed to sync ${entityType}:${entityId}`, err)
-      errors.push(err as Error)
+      const what = await describeEntity(entityType, entityId)
+      logDiag('sync', 'error', `Upload failed: ${what.log}`, err)
+      failures.push(i18n.t('sync.uploadFailed', { what: what.user, reason: reasonOf(err) }))
     }
   }
-
-  if (errors.length > 0) {
-    throw new Error(
-      errors.length === 1
-        ? errors[0].message
-        : i18n.t('sync.entitiesFailed', { count: errors.length })
-    )
-  }
+  return failures
 }
 
 // ─── Download ─────────────────────────────────────────────────────────────────
@@ -271,6 +387,10 @@ async function downloadPersonal(userId: string): Promise<Set<string>> {
     const remote = snap.data() as Setlist
     const syncState = await db.syncStates.get(`setlist:${remote.id}`)
     if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
+    // Old personal copy of a setlist since moved into a team (left behind by
+    // app versions before removeStaleSetlistCopies): the team copy is newer.
+    const local = await db.setlists.get(remote.id)
+    if (local?.sharedTeamId && !remote.sharedTeamId && local.updatedAt > remote.updatedAt) continue
     if (syncState?.status !== 'pending') {
       await db.setlists.put(remote)
       downloadedSetlistIds.add(remote.id)
@@ -319,7 +439,8 @@ async function downloadPersonal(userId: string): Promise<Set<string>> {
   return discoveredTeamIds
 }
 
-async function downloadTeams(userId: string, userEmail: string, discoveredTeamIds: Set<string>): Promise<void> {
+/** Download every team the user belongs to. Returns one message per team that failed; never throws. */
+async function downloadTeams(userId: string, userEmail: string, discoveredTeamIds: Set<string>): Promise<string[]> {
   // Merge local known teams + teams discovered from personal books during downloadPersonal.
   // On a fresh device, localTeams is empty — discoveredTeamIds bridges that gap.
   const localTeams = await db.teams.toArray()
@@ -330,19 +451,33 @@ async function downloadTeams(userId: string, userEmail: string, discoveredTeamId
   // there). Firestore rules only return teams whose memberIds contain the uid.
   const memberTeamIds = await getDocs(
     query(collection(firestore!, 'teams'), where('memberIds', 'array-contains', userId))
-  ).then(snap => snap.docs.map(d => d.id)).catch(() => [] as string[])
+  ).then(snap => snap.docs.map(d => d.id)).catch(err => {
+    logDiag('sync', 'warn', 'Could not list my teams', err)
+    return [] as string[]
+  })
+  const confirmedMemberOf = new Set(memberTeamIds)
 
   const myTeamIds = [...new Set([...localTeamIds, ...discoveredTeamIds, ...memberTeamIds])]
+  const failures: string[] = []
 
   for (const teamId of myTeamIds) {
-    // A team the user was removed from (or that no longer exists) is denied by
-    // the rules — skip it rather than failing the whole sync.
     try {
       await downloadTeam(teamId, userId)
     } catch (err) {
-      console.warn(`Skipping team ${teamId}:`, err)
+      const name = (await db.teams.get(teamId))?.name ?? teamId
+      if (confirmedMemberOf.has(teamId)) {
+        // A team the user really belongs to — its songs and setlists are now
+        // missing or stale on this device. Say so instead of hiding it.
+        logDiag('sync', 'error', `Team “${name}” (${teamId}) download failed`, err)
+        failures.push(i18n.t('sync.teamFailed', { team: name, reason: reasonOf(err) }))
+      } else {
+        // A team the user was removed from (or that no longer exists) is
+        // denied by the rules — expected, skip it.
+        logDiag('sync', 'info', `Skipped team ${teamId} (not a member any more)`, err)
+      }
     }
   }
+  return failures
 }
 
 async function downloadTeam(teamId: string, userId: string): Promise<void> {
@@ -438,6 +573,12 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
     if (syncState?.status !== 'pending' && (!local || remote.updatedAt > local.updatedAt)) {
       await db.setlists.put(remote)
       downloadedTeamSetlistIds.add(remote.id)
+      // Same as personal setlists: a downloaded setlist is in sync. Without a
+      // state, queueUnsyncedSetlists would have to look it up in the cloud.
+      await db.syncStates.put({
+        id: `setlist:${remote.id}`, entityType: 'setlist', entityId: remote.id,
+        localVersion: 1, syncedVersion: 1, status: 'clean', updatedAt: Date.now(),
+      })
     }
   }
   const teamItems = await getDocs(collection(firestore!, 'teams', teamId, 'setlistItems'))
@@ -484,7 +625,8 @@ const REPAIR_FLAG = 'chordcrew-repair-v2'
 
 async function repairOrphaned(userId: string): Promise<void> {
   if (localStorage.getItem(REPAIR_FLAG)) return   // already done on this device
-  if (!firestore) return
+  const fs = firestore
+  if (!fs) return
 
   // Team content may only be written by owners/contributors (Firestore rules),
   // so only those teams are repaired; readers' team copies are left alone.
@@ -494,76 +636,115 @@ async function repairOrphaned(userId: string): Promise<void> {
     allTeams.filter(t => canEditTeamContent(t, userId)).map(t => t.id)
   )
 
+  // One entity failing (e.g. rejected by the rules) must not stop the rest:
+  // it is queued for the normal upload instead, which retries and reports it.
+  const attempt = async (entityType: 'book' | 'song' | 'setlist', entityId: string, fn: () => Promise<void>) => {
+    try {
+      await fn()
+    } catch (err) {
+      logDiag('sync', 'warn', `Repair upload failed for ${entityType} ${entityId} — queued for normal sync`, err)
+      await markPending(entityType, entityId)
+    }
+  }
+
   // ── Books: upload any book not present in Firestore ──
-  for (const book of allBooks) {
-    const snap = await getDoc(doc(firestore, 'users', userId, 'books', book.id))
-    if (snap.exists()) continue   // already in Firestore — nothing to do
-    await setDoc(doc(firestore, 'users', userId, 'books', book.id), stripUndefined(book))
+  for (const book of allBooks) await attempt('book', book.id, async () => {
+    const snap = await getDoc(doc(fs, 'users', userId, 'books', book.id))
+    if (snap.exists()) return   // already in Firestore — nothing to do
+    await setDoc(doc(fs, 'users', userId, 'books', book.id), stripUndefined(book))
     if (book.sharedTeamId && myTeamIds.has(book.sharedTeamId)) {
-      await setDoc(doc(firestore, 'teams', book.sharedTeamId, 'books', book.id), stripUndefined(book))
+      await setDoc(doc(fs, 'teams', book.sharedTeamId, 'books', book.id), stripUndefined(book))
     }
     await db.syncStates.put({
       id: `book:${book.id}`, entityType: 'book', entityId: book.id,
       localVersion: 1, syncedVersion: 1, status: 'clean', updatedAt: Date.now(),
     })
-  }
+  })
 
   // ── Songs: upload any song not present in Firestore ──
   const allSongs = await db.songs.toArray()
   const bookTeamMap = new Map(allBooks.filter(b => b.sharedTeamId).map(b => [b.id, b.sharedTeamId!]))
-  for (const song of allSongs) {
+  for (const song of allSongs) await attempt('song', song.id, async () => {
     // Skip songs that have any syncState: they are already part of the sync system.
     // A missing Firestore doc for a synced song means it was intentionally deleted
     // from another device — re-uploading it would undo that deletion.
     const existingSyncState = await db.syncStates.get(`song:${song.id}`)
-    if (existingSyncState) continue
-    const snap = await getDoc(doc(firestore, 'users', userId, 'songs', song.id))
-    if (snap.exists()) continue
-    await setDoc(doc(firestore, 'users', userId, 'songs', song.id), stripUndefined(song))
+    if (existingSyncState) return
+    const snap = await getDoc(doc(fs, 'users', userId, 'songs', song.id))
+    if (snap.exists()) return
+    await setDoc(doc(fs, 'users', userId, 'songs', song.id), stripUndefined(song))
     const teamId = bookTeamMap.get(song.bookId)
     if (teamId && myTeamIds.has(teamId)) {
-      await setDoc(doc(firestore, 'teams', teamId, 'songs', song.id), stripUndefined(song))
+      await setDoc(doc(fs, 'teams', teamId, 'songs', song.id), stripUndefined(song))
     }
     await db.syncStates.put({
       id: `song:${song.id}`, entityType: 'song', entityId: song.id,
       localVersion: 1, syncedVersion: 1, status: 'clean', updatedAt: Date.now(),
     })
-  }
+  })
 
   // ── Setlists: upload any setlist not present in Firestore ──
   const allSetlists = await db.setlists.toArray()
-  for (const setlist of allSetlists) {
-    if (setlist.sharedTeamId && !myTeamIds.has(setlist.sharedTeamId)) continue
+  for (const setlist of allSetlists) await attempt('setlist', setlist.id, async () => {
+    if (setlist.sharedTeamId && !myTeamIds.has(setlist.sharedTeamId)) return
     const target = setlist.sharedTeamId && myTeamIds.has(setlist.sharedTeamId)
-      ? doc(firestore, 'teams', setlist.sharedTeamId, 'setlists', setlist.id)
-      : doc(firestore, 'users', userId, 'setlists', setlist.id)
+      ? doc(fs, 'teams', setlist.sharedTeamId, 'setlists', setlist.id)
+      : doc(fs, 'users', userId, 'setlists', setlist.id)
     const snap = await getDoc(target)
-    if (snap.exists()) continue
+    if (snap.exists()) return
     await setDoc(target, stripUndefined(setlist))
     const items = await db.setlistItems.where('setlistId').equals(setlist.id).toArray()
     const itemsBase = setlist.sharedTeamId && myTeamIds.has(setlist.sharedTeamId)
       ? `teams/${setlist.sharedTeamId}`
       : `users/${userId}`
     await Promise.all(items.map(item =>
-      setDoc(doc(firestore!, itemsBase, 'setlistItems', item.id), stripUndefined(item))
+      setDoc(doc(fs, itemsBase, 'setlistItems', item.id), stripUndefined(item))
     ))
     await db.syncStates.put({
       id: `setlist:${setlist.id}`, entityType: 'setlist', entityId: setlist.id,
       localVersion: 1, syncedVersion: 1, status: 'clean', updatedAt: Date.now(),
     })
-  }
+  })
 
   localStorage.setItem(REPAIR_FLAG, '1')
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
+/**
+ * Upload, then download. A failed upload no longer skips the download — the
+ * entity stays pending (downloads never overwrite pending entities) and the
+ * rest of the library still updates. Every problem is collected and thrown
+ * together at the end, so the user sees that something didn't sync.
+ */
 export async function syncNow(userId: string, userEmail: string): Promise<void> {
   if (!firestore) throw new Error('Firestore not configured')
-  await repairOrphaned(userId)
-  await uploadPending(userId)
-  const discoveredTeamIds = await downloadPersonal(userId)
-  await downloadTeams(userId, userEmail, discoveredTeamIds)
+  const started = Date.now()
+  const pendingBefore = await db.syncStates.where('status').anyOf('pending', 'deleted').count()
+  logDiag('sync', 'info', `Sync started (${pendingBefore} queued, online=${navigator.onLine})`)
+  const failures: string[] = []
+  try {
+    // One-time repair; if it fails it runs again next sync — never block the sync on it
+    await repairOrphaned(userId).catch(err => {
+      logDiag('sync', 'error', 'One-time repair of never-uploaded data failed', err)
+      failures.push(i18n.t('sync.repairFailed', { reason: reasonOf(err) }))
+    })
+    const access = await loadTeamAccess(userId)
+    await queueUnsyncedSetlists(userId, access)
+    failures.push(...await uploadPending(userId, access))
+    const discoveredTeamIds = await downloadPersonal(userId)
+    failures.push(...await downloadTeams(userId, userEmail, discoveredTeamIds))
+  } catch (err) {
+    // Personal download or the setup steps failed — nothing more can be done
+    logDiag('sync', 'error', `Sync aborted after ${Date.now() - started} ms`, err)
+    throw err
+  }
+
+  const stillQueued = await db.syncStates.where('status').anyOf('pending', 'deleted').count()
+  logDiag('sync', failures.length ? 'warn' : 'info',
+    `Sync finished in ${Date.now() - started} ms — ${failures.length} problem(s), ${stillQueued} still queued`)
+  if (failures.length === 1) throw new Error(failures[0])
+  if (failures.length > 1) throw new Error(i18n.t('sync.problems', { count: failures.length, first: failures[0] }))
 }
 
 /** Write a team document to Firestore (called after creating/updating a team). */

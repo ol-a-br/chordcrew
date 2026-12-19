@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 /**
@@ -10,6 +11,8 @@ import { defineConfig } from 'vitest/config'
  * `firebase emulators:exec`, which starts and stops the emulators.
  */
 export default defineConfig({
+  // setlistSync.test.ts runs the app's own sync code (src/sync) against the emulator
+  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   test: {
     environment: 'node',
     include: ['tests/firebase/**/*.test.ts'],

@@ -373,8 +373,18 @@
       "synced": "Synced",
       "clickToSync": "{{label}} — click to sync"
     },
-    "entitiesFailed": "{{count}} entities failed to sync",
-    "failed": "Sync failed"
+    "failed": "Sync failed",
+    "uploadFailed": "Could not upload {{what}}: {{reason}}",
+    "teamFailed": "Team “{{team}}” could not be synced: {{reason}}",
+    "problems": "{{count}} problems during sync. First: {{first}} — see Settings → Diagnostics for all.",
+    "entity": {
+      "setlist": "setlist “{{name}}”",
+      "song": "song “{{name}}”",
+      "book": "book “{{name}}”",
+      "setlistItem": "setlist entry {{name}}",
+      "annotation": "annotation {{name}}"
+    },
+    "repairFailed": "Some older data could not be uploaded: {{reason}}"
   },
   "onboarding": {
     "signInTitle": "Sign in to unlock sync & teams",
