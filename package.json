@@ -39,7 +39,7 @@
   },
   "overrides": {
     "serialize-javascript": "^7.0.5",
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.7",
     "postcss-selector-parser": "^7.1.6",
     "glob": "^14.0.2"
   },
