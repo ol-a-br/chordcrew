@@ -68,6 +68,10 @@ The highest-impact vulnerability classes are:
   enforced by membership and role, not only in the UI
 - Team invites are accepted only through Cloud Functions that verify the
   token or the caller's verified e-mail server-side
+- The team document holds only hashes of invite link tokens, and nobody can be
+  added to a team without accepting an invite (not even by its owner)
+- Sync treats team data as untrusted: a team's records can only change content
+  of that team on a member's device (`tests/firebase/teamIsolation.test.ts`)
 - `ctProxy` accepts only signed-in app users (Firebase ID token) and HTTPS
   `*.church.tools` targets, and sends no CORS headers (same-origin only)
 - Security headers and a Content-Security-Policy on Firebase Hosting (no

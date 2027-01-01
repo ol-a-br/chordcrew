@@ -105,6 +105,7 @@ src/
     midiService.ts                # Web MIDI wrapper: access/permission, output lookup, send on song change
     useSongMidi.ts                # Hook for Viewer + Performance: sends {x_kemper_rig} + {tempo} on song change
   utils/chordpro.ts               # parse, renderToHtml, extractMeta, buildSearchText
+  utils/safeUrl.ts                # {url} directive → http(s) link or nothing; use for any link built from song text
   sync/
     firestoreSync.ts              # uploadPending, downloadPersonal, downloadTeams, syncNow
     SyncContext.tsx                # SyncProvider — status, pendingCount, lastSync, syncNow
@@ -198,8 +199,8 @@ See `src/sync/CLAUDE.md` for implementation details (SyncContext shape, stripUnd
 ## Teams architecture
 
 - `TeamMemberRole`: `'owner' | 'contributor' | 'reader'`
-- **Access control is enforced by Firestore rules**, not only in the UI. They rely on fields derived by `withAccessFields()` (`src/utils/teamAccess.ts`, mirrored in `functions/src/teams.ts`): `memberIds` (who may read), `roles` (uid → role, who may write team content), `inviteEmails`. Every team-document write must go through `syncTeam()`, which applies it. Only the owner may write the team document; owners/contributors write team songs/setlists; readers only read (plus `noteIndicators`).
-- Team invite flow: owner adds an email or creates a link token → stored in `team.invites[]` → `TeamInviteNotification` calls the `listMyInvites` Cloud Function; `/join/:teamId?token=` calls `previewInvite`. Accept/decline go through the `acceptInvite` / `declineInvite` functions (`src/sync/teamInvites.ts`), which verify the token or the caller's verified email server-side and update `members[]`/`invites[]`. Clients never add themselves to a team directly.
+- **Access control is enforced by Firestore rules**, not only in the UI. They rely on fields derived by `withAccessFields()` (`src/utils/teamAccess.ts`, mirrored in `functions/src/teams.ts`): `memberIds` (who may read), `roles` (uid → role, who may write team content), `inviteEmails`. Every team-document write must go through `syncTeam()`, which applies it. Only the owner may write the team document, and even the owner can only remove members, never add them — joining always goes through the invite functions; owners/contributors write team songs/setlists; readers only read (plus `noteIndicators`).
+- Team invite flow: owner adds an email or creates a link token → stored in `team.invites[]` (link tokens only as SHA-256 `tokenHash`, because every member can read the team document; the link is shown once) → `TeamInviteNotification` calls the `listMyInvites` Cloud Function; `/join/:teamId?token=` calls `previewInvite`. Accept/decline go through the `acceptInvite` / `declineInvite` functions (`src/sync/teamInvites.ts`), which verify the token or the caller's verified email server-side and update `members[]`/`invites[]`. Clients never add themselves to a team directly.
 - `TeamDetailPage` uses `onSnapshot` to keep local Dexie in sync with Firestore in real-time (so owner sees accepted invites without manual sync)
 - `LibraryPage` shows team spaces in the sidebar; `createSong` auto-creates a team book on first use
 
