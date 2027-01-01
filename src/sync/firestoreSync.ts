@@ -92,10 +92,52 @@ async function markClean(state: SyncState): Promise<void> {
   })
 }
 
+// ─── Team isolation ───────────────────────────────────────────────────────────
+// Personal content and every team's content share the same local tables, keyed
+// by id — but what is stored in a team space is written by other people, and ids
+// are not secret (share links, linkedSongIds, team readers). So a record from
+// team T may only create content, or change what already belongs to T on this
+// device. Without this, a member of any shared team could overwrite or delete
+// your personal songs, or those of a team they can only read.
+// Covered by tests/firebase/teamIsolation.test.ts.
+
+/** Records of a team collection; drops any whose inner id doesn't match its document id. */
+async function teamRecords<T extends { id: string }>(teamId: string, coll: string): Promise<T[]> {
+  const snap = await getDocs(collection(firestore!, 'teams', teamId, coll))
+  return snap.docs.filter(d => d.data().id === d.id).map(d => d.data() as T)
+}
+
+/** Book id → the team it belongs to on this device (null = personal). */
+async function loadBookTeams(): Promise<Map<string, string | null>> {
+  return new Map((await db.books.toArray()).map(b => [b.id, b.sharedTeamId ?? null]))
+}
+
+/**
+ * True when a record is gone from the place its local copy belongs to
+ * (`localTeam`, null = personal space), i.e. it was really moved elsewhere.
+ * Only someone allowed to write there can do that, so unlike anything inside
+ * the incoming record this can't be forged.
+ */
+async function hasLeft(coll: 'songs' | 'setlists', id: string, localTeam: string | null, userId: string): Promise<boolean> {
+  const base = localTeam ? `teams/${localTeam}` : `users/${userId}`
+  try {
+    return !(await getDoc(doc(firestore!, base, coll, id))).exists()
+  } catch (err) {
+    // No access any more: the user left that team, the local copy is a leftover
+    return (err as { code?: unknown }).code === 'permission-denied'
+  }
+}
+
+/** Drop slots that reuse the id of a slot in another local setlist. */
+async function ownSlots(setlistId: string, items: SetlistItem[]): Promise<SetlistItem[]> {
+  const local = await db.setlistItems.bulkGet(items.map(i => i.id))
+  return items.filter((_, i) => !local[i] || local[i]!.setlistId === setlistId)
+}
+
 /** Replace a setlist's local slots with the ones stored under `base`. */
 async function pullSetlistItems(setlistId: string, base: string): Promise<void> {
   const snap = await getDocs(query(collection(firestore!, base, 'setlistItems'), where('setlistId', '==', setlistId)))
-  const remote = snap.docs.map(d => d.data() as SetlistItem)
+  const remote = await ownSlots(setlistId, snap.docs.filter(d => d.data().id === d.id).map(d => d.data() as SetlistItem))
   await db.transaction('rw', db.setlistItems, async () => {
     await db.setlistItems.where('setlistId').equals(setlistId).delete()
     if (remote.length > 0) await db.setlistItems.bulkPut(remote)
@@ -253,7 +295,12 @@ async function uploadPending(userId: string, access: TeamAccess): Promise<string
             // Remote setlist is newer — take it, slots included. The download
             // pass would skip the slots: afterwards local and remote have the
             // same updatedAt, so the team download sees nothing new.
-            await db.setlists.put(stripUndefined({ ...remote, accessedAt: entity.accessedAt ?? remote.accessedAt }))
+            await db.setlists.put(stripUndefined({
+              ...remote,
+              // Never let a team record name another setlist or space (team isolation)
+              ...(isTeam ? { id: entityId, sharedTeamId: entity.sharedTeamId } : {}),
+              accessedAt: entity.accessedAt ?? remote.accessedAt,
+            }))
             await pullSetlistItems(entityId, itemsBase)
             logDiag('sync', 'info', `Setlist ${entityId} was changed on another device — kept the newer cloud version`)
           } else {
@@ -294,12 +341,22 @@ const DELETION_LOG_TTL = 90 * 24 * 60 * 60 * 1000  // 90 days
 // Read a deletion log collection, apply removals locally, prune expired records.
 // A deletion is skipped if the local copy has a pending edit or was updated after
 // the deletion timestamp (concurrent edit on this device wins).
+// With `teamId` (a team's log) only content of that team is removed — see "Team isolation".
 // Returns entityId → deletedAt for every logged deletion.
-async function applyDeletionLog(collectionPath: string): Promise<Map<string, number>> {
+async function applyDeletionLog(collectionPath: string, teamId?: string): Promise<Map<string, number>> {
   const deleted = new Map<string, number>()
   if (!firestore) return deleted
   const snaps = await getDocs(collection(firestore, collectionPath)).catch(() => null)
   if (!snaps) return deleted
+  // Looked up before anything is removed: a book and its songs are often deleted together
+  const bookTeams = teamId ? await loadBookTeams() : null
+  const loggedBooks = new Set(snaps.docs.map(d => d.data()).filter(d => d.entityType === 'book').map(d => d.entityId as string))
+  const songIsForeign = (song: Song | undefined) => {
+    if (!bookTeams) return false
+    if (!song) return true
+    const team = bookTeams.get(song.bookId)
+    return team === undefined ? !loggedBooks.has(song.bookId) : team !== teamId
+  }
   for (const snap of snaps.docs) {
     const { entityId, entityType, deletedAt } =
       snap.data() as { entityId: string; entityType: string; deletedAt: number }
@@ -308,6 +365,7 @@ async function applyDeletionLog(collectionPath: string): Promise<Map<string, num
       const syncState = await db.syncStates.get(`song:${entityId}`)
       if (syncState?.status === 'pending') continue  // local unsaved edit wins
       const local = await db.songs.get(entityId)
+      if (songIsForeign(local)) continue
       if (local && local.updatedAt > deletedAt) continue  // newer local version wins
       await db.songs.delete(entityId).catch(() => {})
       await db.syncStates.delete(`song:${entityId}`).catch(() => {})
@@ -316,6 +374,7 @@ async function applyDeletionLog(collectionPath: string): Promise<Map<string, num
       const syncState = await db.syncStates.get(`book:${entityId}`)
       if (syncState?.status === 'pending') continue  // local unsaved edit wins
       const local = await db.books.get(entityId)
+      if (teamId && local?.sharedTeamId !== teamId) continue
       if (local && local.updatedAt > deletedAt) continue  // newer local version wins
       await db.books.delete(entityId).catch(() => {})
       await db.syncStates.delete(`book:${entityId}`).catch(() => {})
@@ -324,6 +383,7 @@ async function applyDeletionLog(collectionPath: string): Promise<Map<string, num
       const syncState = await db.syncStates.get(`setlist:${entityId}`)
       if (syncState?.status === 'pending') continue  // local unsaved edit wins
       const local = await db.setlists.get(entityId)
+      if (teamId && local?.sharedTeamId !== teamId) continue
       if (local && local.updatedAt > deletedAt) continue  // newer local version wins
       await db.setlistItems.where('setlistId').equals(entityId).delete().catch(() => {})
       await db.setlists.delete(entityId).catch(() => {})
@@ -336,7 +396,7 @@ async function applyDeletionLog(collectionPath: string): Promise<Map<string, num
   return deleted
 }
 
-async function downloadPersonal(userId: string): Promise<Set<string>> {
+async function downloadPersonal(userId: string, access: TeamAccess): Promise<Set<string>> {
   // Books — return discovered team IDs so downloadTeams can sync them even on
   // a fresh device where local Dexie has no teams yet.
   //
@@ -389,8 +449,19 @@ async function downloadPersonal(userId: string): Promise<Set<string>> {
     if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
     // Old personal copy of a setlist since moved into a team (left behind by
     // app versions before removeStaleSetlistCopies): the team copy is newer.
+    // Remove it — a new device would take it for the real one (see hasLeft).
     const local = await db.setlists.get(remote.id)
-    if (local?.sharedTeamId && !remote.sharedTeamId && local.updatedAt > remote.updatedAt) continue
+    if (local?.sharedTeamId && !remote.sharedTeamId && local.updatedAt > remote.updatedAt) {
+      const teamBase = `teams/${local.sharedTeamId}`
+      try {
+        if ((await getDoc(doc(firestore!, teamBase, 'setlists', local.id))).exists()) {
+          await removeStaleSetlistCopies(local, teamBase, userId, access)
+        }
+      } catch (err) {
+        logDiag('sync', 'info', `Could not clean up old copy of moved setlist ${local.id}`, err)
+      }
+      continue
+    }
     if (syncState?.status !== 'pending') {
       await db.setlists.put(remote)
       downloadedSetlistIds.add(remote.id)
@@ -451,13 +522,17 @@ async function downloadTeams(userId: string, userEmail: string, discoveredTeamId
   // there). Firestore rules only return teams whose memberIds contain the uid.
   const memberTeamIds = await getDocs(
     query(collection(firestore!, 'teams'), where('memberIds', 'array-contains', userId))
-  ).then(snap => snap.docs.map(d => d.id)).catch(err => {
+  ).then(snap => snap.docs
+    // Own teams first: if two teams claim the same id, the first one keeps it
+    .sort((a, b) => Number(b.data().ownerId === userId) - Number(a.data().ownerId === userId))
+    .map(d => d.id)
+  ).catch(err => {
     logDiag('sync', 'warn', 'Could not list my teams', err)
     return [] as string[]
   })
   const confirmedMemberOf = new Set(memberTeamIds)
 
-  const myTeamIds = [...new Set([...localTeamIds, ...discoveredTeamIds, ...memberTeamIds])]
+  const myTeamIds = [...new Set([...memberTeamIds, ...localTeamIds, ...discoveredTeamIds])]
   const failures: string[] = []
 
   for (const teamId of myTeamIds) {
@@ -484,7 +559,7 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
   const teamSnap = await getDoc(doc(firestore!, 'teams', teamId))
   if (!teamSnap.exists()) return
 
-  let remoteTeam = teamSnap.data() as Team
+  let remoteTeam = { ...teamSnap.data(), id: teamId } as Team
   // Migration: teams created before the access-control fields existed are
   // readable only by their owner until the owner's next sync writes them.
   if (!remoteTeam.memberIds && remoteTeam.ownerId === userId) {
@@ -498,24 +573,26 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
 
   // Apply the team deletion log first, so books/songs deleted by another member are
   // removed locally before the backfill below could push them back to the team space.
-  const teamDeletions = await applyDeletionLog(`teams/${teamId}/deletions`)
+  const teamDeletions = await applyDeletionLog(`teams/${teamId}/deletions`, teamId)
   const isDeleted = (b: Book) => b.updatedAt <= (teamDeletions.get(b.id) ?? -1)
+  const ignored: string[] = []  // records that belong to other content (team isolation)
 
   // Team books — members who didn't create a team book only get it from here;
   // without it their team songs have a dangling bookId and show as "(unassigned)".
-  const teamBooks = await getDocs(collection(firestore!, 'teams', teamId, 'books'))
   const remoteBookIds = new Set<string>()
-  for (const snap of teamBooks.docs) {
-    const remote = snap.data() as Book
+  for (const remote of await teamRecords<Book>(teamId, 'books')) {
     remoteBookIds.add(remote.id)
     // A copy re-uploaded after its deletion (by a device without this fix) — remove it
     if (isDeleted(remote)) {
-      if (canEditTeamContent(remoteTeam, userId)) await deleteDoc(snap.ref).catch(() => {})
+      if (canEditTeamContent(remoteTeam, userId)) {
+        await deleteDoc(doc(firestore!, 'teams', teamId, 'books', remote.id)).catch(() => {})
+      }
       continue
     }
     const syncState = await db.syncStates.get(`book:${remote.id}`)
     if (syncState?.status === 'pending' || syncState?.status === 'deleted') continue
     const local = await db.books.get(remote.id)
+    if (local && local.sharedTeamId !== teamId) { ignored.push(`book ${remote.id}`); continue }
     if (!local || remote.updatedAt > local.updatedAt) {
       await db.books.put(stripUndefined({ ...remote, sharedTeamId: teamId }))
     }
@@ -533,23 +610,15 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
   }
 
   // Team songs
-  const teamSongs = await getDocs(collection(firestore!, 'teams', teamId, 'songs'))
-  const teamSongBookIds = new Set<string>()
-  const remoteTeamSongs = teamSongs.docs.map(snap => snap.data() as Song)
+  const remoteTeamSongs = await teamRecords<Song>(teamId, 'songs')
   const localTeamSongs = await db.songs.bulkGet(remoteTeamSongs.map(r => r.id))
   const teamSongStates = await db.syncStates.bulkGet(remoteTeamSongs.map(r => `song:${r.id}`))
-  const teamSongsToPut: Song[] = []
-  remoteTeamSongs.forEach((remote, i) => {
-    if (teamSongStates[i]?.status === 'deleted') return  // locally deleted — don't re-add
-    const local = localTeamSongs[i]
-    if (!local || remote.updatedAt > local.updatedAt) teamSongsToPut.push(normalizeSong(remote))
-    if (remote.bookId) teamSongBookIds.add(remote.bookId)
-  })
-  await db.songs.bulkPut(teamSongsToPut)
+  const locallyDeleted = (i: number) => teamSongStates[i]?.status === 'deleted'  // don't re-add
 
   // Fallback for team songs whose book is still missing (its editor hasn't synced
   // since the backfill above): a local-only placeholder so the songs appear under
   // the team. Never marked pending; updatedAt 0 so the real book replaces it.
+  const teamSongBookIds = new Set(remoteTeamSongs.filter((r, i) => r.bookId && !locallyDeleted(i)).map(r => r.bookId))
   for (const bookId of teamSongBookIds) {
     if (teamDeletions.has(bookId) || await db.books.get(bookId)) continue
     const syncState = await db.syncStates.get(`book:${bookId}`)
@@ -561,17 +630,46 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
     })
   }
 
+  const bookTeams = await loadBookTeams()
+  // May this team's version replace the local copy? A song belongs where its book does.
+  const ownsLocalSong = async (local: Song) => {
+    const localTeam = bookTeams.get(local.bookId)
+    if (localTeam === teamId) return true
+    if (localTeam === null) return false  // in a personal book; your own moves arrive with the personal download
+    if (localTeam === undefined) {        // its book is gone from this device
+      return teamDeletions.has(local.bookId) || hasLeft('songs', local.id, null, userId)
+    }
+    return hasLeft('songs', local.id, localTeam, userId)
+  }
+  const teamSongsToPut: Song[] = []
+  for (let i = 0; i < remoteTeamSongs.length; i++) {
+    if (locallyDeleted(i)) continue
+    const remote = remoteTeamSongs[i]
+    const local = localTeamSongs[i]
+    if (local && remote.updatedAt <= local.updatedAt) continue
+    const targetTeam = bookTeams.get(remote.bookId)
+    if ((targetTeam !== undefined && targetTeam !== teamId) || (local && !(await ownsLocalSong(local)))) {
+      ignored.push(`song ${remote.id}`)
+      continue
+    }
+    teamSongsToPut.push(normalizeSong(remote))
+  }
+  await db.songs.bulkPut(teamSongsToPut)
+
   // Team setlists + items
   const downloadedTeamSetlistIds = new Set<string>()
-  const teamSetlists = await getDocs(collection(firestore!, 'teams', teamId, 'setlists'))
-  for (const snap of teamSetlists.docs) {
-    const remote = snap.data() as Setlist
+  for (const remote of await teamRecords<Setlist>(teamId, 'setlists')) {
     if (remote.updatedAt <= (teamDeletions.get(remote.id) ?? -1)) continue  // deleted by a member
     const local = await db.setlists.get(remote.id)
     const syncState = await db.syncStates.get(`setlist:${remote.id}`)
     if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
     if (syncState?.status !== 'pending' && (!local || remote.updatedAt > local.updatedAt)) {
-      await db.setlists.put(remote)
+      const localTeam = local?.sharedTeamId ?? null
+      if (local && localTeam !== teamId && !(await hasLeft('setlists', remote.id, localTeam, userId))) {
+        ignored.push(`setlist ${remote.id}`)
+        continue
+      }
+      await db.setlists.put({ ...remote, sharedTeamId: teamId })
       downloadedTeamSetlistIds.add(remote.id)
       // Same as personal setlists: a downloaded setlist is in sync. Without a
       // state, queueUnsyncedSetlists would have to look it up in the cloud.
@@ -581,21 +679,25 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
       })
     }
   }
-  const teamItems = await getDocs(collection(firestore!, 'teams', teamId, 'setlistItems'))
   const teamItemsBySetlist = new Map<string, SetlistItem[]>()
-  for (const snap of teamItems.docs) {
-    const item = snap.data() as SetlistItem
+  for (const item of await teamRecords<SetlistItem>(teamId, 'setlistItems')) {
     const bucket = teamItemsBySetlist.get(item.setlistId) ?? []
     bucket.push(item)
     teamItemsBySetlist.set(item.setlistId, bucket)
   }
   for (const sid of downloadedTeamSetlistIds) {
-    const remoteForSetlist = teamItemsBySetlist.get(sid) ?? []
+    const remoteForSetlist = await ownSlots(sid, teamItemsBySetlist.get(sid) ?? [])
     const remoteIds = new Set(remoteForSetlist.map(i => i.id))
     const localItems = await db.setlistItems.where('setlistId').equals(sid).toArray()
     const toDelete = localItems.filter(i => !remoteIds.has(i.id)).map(i => i.id)
     if (toDelete.length > 0) await db.setlistItems.bulkDelete(toDelete)
     if (remoteForSetlist.length > 0) await db.setlistItems.bulkPut(remoteForSetlist)
+  }
+
+  if (ignored.length > 0) {
+    logDiag('sync', 'warn',
+      `Team “${remoteTeam.name}” (${teamId}): ignored ${ignored.length} record(s) that belong to other content on this device`,
+      ignored.slice(0, 5).join(', '))
   }
 }
 
@@ -732,7 +834,7 @@ export async function syncNow(userId: string, userEmail: string): Promise<void> 
     const access = await loadTeamAccess(userId)
     await queueUnsyncedSetlists(userId, access)
     failures.push(...await uploadPending(userId, access))
-    const discoveredTeamIds = await downloadPersonal(userId)
+    const discoveredTeamIds = await downloadPersonal(userId, access)
     failures.push(...await downloadTeams(userId, userEmail, discoveredTeamIds))
   } catch (err) {
     // Personal download or the setup steps failed — nothing more can be done
