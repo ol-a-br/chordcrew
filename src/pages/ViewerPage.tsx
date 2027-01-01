@@ -4,6 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useTranslation } from 'react-i18next'
 import { Pencil, ChevronUp, ChevronDown, AlignLeft, Star, Maximize2, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Printer, Share2, ExternalLink, Hash, Link2, StickyNote, X, Upload } from 'lucide-react'
 import { encodeSongShare, buildShareUrl, copyShareUrl } from '@/utils/share'
+import { safeExternalUrl } from '@/utils/safeUrl'
 import { db, generateId, markPending, getTeamRole, getSettings, saveSettings, getSongNote } from '@/db'
 import { SongRenderer } from '@/components/viewer/SongRenderer'
 import { Button } from '@/components/shared/Button'
@@ -526,9 +527,9 @@ export default function ViewerPage() {
         )}
 
         {/* External URL link */}
-        {derivedMeta.url && (
+        {safeExternalUrl(derivedMeta.url) && (
           <a
-            href={derivedMeta.url}
+            href={safeExternalUrl(derivedMeta.url)}
             target="_blank"
             rel="noopener noreferrer"
             className="p-1.5 text-ink-muted hover:text-ink rounded shrink-0"
