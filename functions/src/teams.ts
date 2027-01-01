@@ -10,10 +10,12 @@
  *   declineInvite  { teamId }         → removes the caller's email invite
  *   listMyInvites  {}                 → pending email invites for the caller
  *
- * Link invites carry a random token; email invites match the caller's
+ * Link invites carry a random token, of which the team document (readable by
+ * every member) stores only the SHA-256; email invites match the caller's
  * verified Google account email.
  */
 
+import { createHash } from 'crypto'
 import * as functions from 'firebase-functions/v1'
 import { getFirestore } from 'firebase-admin/firestore'
 import { ENFORCE_APP_CHECK, logAppCheck } from './appCheck'
@@ -21,7 +23,7 @@ import { ENFORCE_APP_CHECK, logAppCheck } from './appCheck'
 type Role = 'owner' | 'contributor' | 'reader'
 
 interface TeamMember { userId: string; email: string; displayName: string; role: Role }
-interface TeamInvite { email: string; role: 'contributor' | 'reader'; invitedAt: number; token?: string }
+interface TeamInvite { email: string; role: 'contributor' | 'reader'; invitedAt: number; tokenHash?: string; token?: string /* legacy raw token */ }
 interface Team {
   id: string
   name: string
@@ -45,6 +47,21 @@ const callable = functions
   .runWith({ timeoutSeconds: 30, maxInstances: 10, enforceAppCheck: ENFORCE_APP_CHECK })
   .https
 
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+const isLinkInvite = (i: TeamInvite) => !!(i.tokenHash || i.token)
+
+/** Mirror of withHashedTokens() in src/utils/teamAccess.ts. */
+function withHashedTokens(team: Team): Team {
+  return {
+    ...team,
+    invites: (team.invites ?? []).map(({ token, ...invite }) =>
+      token ? { ...invite, tokenHash: hashToken(token) } : invite),
+  }
+}
+
 /** Mirror of withAccessFields() in src/utils/teamAccess.ts — keep both in sync. */
 export function withAccessFields(team: Team): Team {
   const roles: Record<string, Role> = {}
@@ -54,7 +71,7 @@ export function withAccessFields(team: Team): Team {
   roles[team.ownerId] = 'owner'
   const inviteEmails = [...new Set(
     (team.invites ?? [])
-      .filter(i => !i.token && i.email)
+      .filter(i => !isLinkInvite(i) && i.email)
       .map(i => i.email.trim().toLowerCase())
   )]
   return { ...team, memberIds: Object.keys(roles), roles, inviteEmails }
@@ -89,8 +106,11 @@ function isMember(team: Team, uid: string): boolean {
 
 export function findInvite(team: Team, email: string, token: string): TeamInvite | undefined {
   const invites = team.invites ?? []
-  if (token) return invites.find(i => i.token === token)
-  if (email) return invites.find(i => !i.token && i.email.trim().toLowerCase() === email)
+  if (token) {
+    const hash = hashToken(token)
+    return invites.find(i => i.tokenHash ? i.tokenHash === hash : i.token === token)
+  }
+  if (email) return invites.find(i => !isLinkInvite(i) && i.email.trim().toLowerCase() === email)
   return undefined
 }
 
@@ -138,14 +158,16 @@ export const acceptInvite = callable.onCall(async (data, context) => {
     const ref = teamRef(teamId)
     const snap = await tx.get(ref)
     if (!snap.exists) throw invalidInvite()
-    const team = snap.data() as Team
+    // The client stores the result under team.id, so never trust the id inside
+    // the (owner-written) document.
+    const team = { ...snap.data(), id: teamId } as Team
 
-    if (isMember(team, caller.uid)) return withAccessFields(team)
+    if (isMember(team, caller.uid)) return withAccessFields(withHashedTokens(team))
 
     const invite = findInvite(team, caller.email, token)
     if (!invite) throw invalidInvite()
 
-    const updated = withAccessFields({
+    const updated = withAccessFields(withHashedTokens({
       ...team,
       members: [
         ...(team.members ?? []),
@@ -153,10 +175,10 @@ export const acceptInvite = callable.onCall(async (data, context) => {
       ],
       // Link invites are single-use; also drop any email invite for this user.
       invites: (team.invites ?? []).filter(i =>
-        i !== invite && !(caller.email && !i.token && i.email.trim().toLowerCase() === caller.email)
+        i !== invite && !(caller.email && !isLinkInvite(i) && i.email.trim().toLowerCase() === caller.email)
       ),
       updatedAt: Date.now(),
-    })
+    }))
     tx.set(ref, updated)
     return updated
   })
@@ -174,10 +196,10 @@ export const declineInvite = callable.onCall(async (data, context) => {
     if (!snap.exists) return
     const team = snap.data() as Team
     const invites = (team.invites ?? []).filter(i =>
-      i.token || i.email.trim().toLowerCase() !== caller.email
+      isLinkInvite(i) || i.email.trim().toLowerCase() !== caller.email
     )
     if (invites.length === (team.invites ?? []).length) return
-    tx.set(ref, withAccessFields({ ...team, invites, updatedAt: Date.now() }))
+    tx.set(ref, withAccessFields(withHashedTokens({ ...team, invites, updatedAt: Date.now() })))
   })
   return { ok: true }
 })
@@ -194,7 +216,7 @@ export const listMyInvites = callable.onCall(async (_data, context) => {
     .get()
 
   return snap.docs
-    .map(d => d.data() as Team)
+    .map(d => ({ ...d.data(), id: d.id }) as Team)
     .filter(team => !isMember(team, caller.uid))
     .map(team => ({
       teamId: team.id,

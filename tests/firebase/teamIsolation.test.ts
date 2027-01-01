@@ -219,3 +219,23 @@ describe('legitimate team changes still arrive', () => {
     expect((await first.db.teams.get(team.id))?.members).toEqual([])
   })
 })
+
+describe('invite links', () => {
+  it("the owner's sync hashes raw tokens left by older app versions, for members' devices too", async () => {
+    const ownerDevice = await device(attacker, 'attacker@example.com')
+    const team = await createTeam(ownerDevice, attacker, [victim], 'reader')
+    const old = { ...team, invites: [{ email: '', role: 'contributor' as const, invitedAt: 1, token: 'raw-secret' }] }
+    await setDoc(doc(attacker.db, 'teams', team.id), old)
+    const memberDevice = await device(victim, 'victim@example.com')
+    await memberDevice.sync()
+    expect(JSON.stringify(await memberDevice.db.teams.get(team.id))).toContain('raw-secret')
+
+    await ownerDevice.sync()
+    await memberDevice.sync()
+    for (const d of [ownerDevice, memberDevice]) {
+      const local = await d.db.teams.get(team.id)
+      expect(JSON.stringify(local)).not.toContain('raw-secret')
+      expect(local?.invites[0].tokenHash).toMatch(/^[0-9a-f]{64}$/)
+    }
+  })
+})

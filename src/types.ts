@@ -122,7 +122,11 @@ export interface TeamInvite {
   email: string
   role: 'contributor' | 'reader'
   invitedAt: number
-  token?: string   // random token for link-based invites (no email match required)
+  // Link-based invites (no email match required). Every member can read the team
+  // document, so it holds only the SHA-256 of the link's random token — otherwise
+  // a reader could use an open contributor link for a second account.
+  tokenHash?: string
+  token?: string   // legacy: raw token from older app versions, hashed on the next write
 }
 
 export interface Team {

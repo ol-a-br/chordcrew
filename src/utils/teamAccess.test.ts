@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { withAccessFields, canEditTeamContent } from './teamAccess'
+import { withAccessFields, withHashedTokens, hashInviteToken, isLinkInvite, canEditTeamContent } from './teamAccess'
 import type { Team } from '@/types'
 
 const BASE: Team = {
@@ -45,6 +45,23 @@ describe('withAccessFields', () => {
     const t = withAccessFields(stale)
     expect(t.memberIds).not.toContain('removed')
     expect(t.roles).not.toHaveProperty('removed')
+  })
+})
+
+describe('withHashedTokens', () => {
+  it('replaces raw link tokens by their hash and leaves other invites alone', async () => {
+    const t = await withHashedTokens(BASE)
+    expect(t.invites).toEqual([
+      BASE.invites[0],
+      { email: '', role: 'contributor', invitedAt: 2, tokenHash: await hashInviteToken('tok') },
+    ])
+    expect(isLinkInvite(t.invites[1])).toBe(true)
+    expect(withAccessFields(t).inviteEmails).toEqual(['new@example.com'])
+    expect(await withHashedTokens(t)).toBe(t)  // nothing left to do
+  })
+
+  it('uses plain SHA-256 hex, like the Cloud Functions', async () => {
+    expect(await hashInviteToken('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
   })
 })
 

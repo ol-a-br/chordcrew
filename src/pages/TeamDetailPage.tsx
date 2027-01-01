@@ -6,6 +6,7 @@ import { onSnapshot, doc as fsDoc } from 'firebase/firestore'
 import { ArrowLeft, Crown, UserPlus, Trash2, ChevronDown, Link2, Share2, Mail, Copy, Check as CheckIcon, Pencil } from 'lucide-react'
 import { db, generateId } from '@/db'
 import { syncTeam } from '@/sync/firestoreSync'
+import { hashInviteToken, isLinkInvite } from '@/utils/teamAccess'
 import { firestore, firebaseConfigured } from '@/firebase'
 import { Button } from '@/components/shared/Button'
 import { useAuth } from '@/auth/AuthContext'
@@ -38,7 +39,8 @@ export default function TeamDetailPage() {
   const [showSharePanel, setShowSharePanel] = useState(false)
   const [linkCopied, setLinkCopied] = useState(false)
   const [generatingLink, setGeneratingLink] = useState(false)
-  const [shareInvite, setShareInvite] = useState<TeamInvite | null>(null)
+  // The link is only known right after it was generated — the team document stores just the token's hash
+  const [shareLink, setShareLink] = useState<{ url: string; tokenHash: string } | null>(null)
 
   const team = useLiveQuery(() => id ? db.teams.get(id) : undefined, [id])
 
@@ -111,27 +113,26 @@ export default function TeamDetailPage() {
     setShowInviteForm(false)
   }
 
-  const handleRevokeInvite = async (email: string, token?: string) => {
+  const handleRevokeInvite = async (invite: TeamInvite) => {
     const updated: Team = {
       ...team,
-      invites: team.invites.filter(i =>
-        token ? i.token !== token : i.email !== email
-      ),
+      invites: team.invites.filter(i => i !== invite),
       updatedAt: Date.now(),
     }
     await saveTeam(updated)
-    if (shareInvite?.token === token) setShareInvite(null)
+    if (shareLink?.tokenHash === invite.tokenHash) setShareLink(null)
   }
 
   const generateInviteLink = async (role: 'contributor' | 'reader') => {
     if (!team) return
     setGeneratingLink(true)
     const token = generateToken()
+    const tokenHash = await hashInviteToken(token)
     const invite: TeamInvite = {
       email: '',        // link-based invite has no email restriction
       role,
       invitedAt: Date.now(),
-      token,
+      tokenHash,
     }
     const updated: Team = {
       ...team,
@@ -139,13 +140,10 @@ export default function TeamDetailPage() {
       updatedAt: Date.now(),
     }
     await saveTeam(updated)
-    setShareInvite(invite)
+    setShareLink({ url: `${APP_BASE_URL}/join/${team.id}?token=${token}`, tokenHash })
     setShowSharePanel(true)
     setGeneratingLink(false)
   }
-
-  const getInviteUrl = (inv: TeamInvite) =>
-    `${APP_BASE_URL}/join/${team!.id}?token=${inv.token}`
 
   const copyLink = async (url: string) => {
     await navigator.clipboard.writeText(url)
@@ -270,7 +268,7 @@ export default function TeamDetailPage() {
             {t('teamDetail.linkHint')}
           </p>
 
-          {!shareInvite ? (
+          {!shareLink ? (
             <div className="space-y-2">
               <p className="text-xs text-ink-faint">{t('teamDetail.chooseRole')}</p>
               <div className="flex gap-2">
@@ -297,10 +295,10 @@ export default function TeamDetailPage() {
               <div className="flex items-center gap-2 bg-surface-2 rounded-lg px-3 py-2">
                 <Link2 size={13} className="text-ink-faint shrink-0" />
                 <span className="flex-1 text-xs text-ink-muted truncate font-mono">
-                  {getInviteUrl(shareInvite)}
+                  {shareLink.url}
                 </span>
                 <button
-                  onClick={() => copyLink(getInviteUrl(shareInvite!))}
+                  onClick={() => copyLink(shareLink.url)}
                   className="shrink-0 text-xs flex items-center gap-1 text-chord hover:text-chord/80 transition-colors"
                 >
                   {linkCopied ? <CheckIcon size={13} /> : <Copy size={13} />}
@@ -310,14 +308,14 @@ export default function TeamDetailPage() {
 
               <div className="flex gap-2">
                 <button
-                  onClick={() => shareViaWhatsApp(getInviteUrl(shareInvite!))}
+                  onClick={() => shareViaWhatsApp(shareLink.url)}
                   className="flex-1 flex items-center justify-center gap-2 py-2 rounded-lg bg-[#25D366]/10 border border-[#25D366]/30 text-[#25D366] text-xs hover:bg-[#25D366]/20 transition-colors"
                 >
                   <WhatsAppIcon />
                   WhatsApp
                 </button>
                 <button
-                  onClick={() => shareViaEmail(getInviteUrl(shareInvite!))}
+                  onClick={() => shareViaEmail(shareLink.url)}
                   className="flex-1 flex items-center justify-center gap-2 py-2 rounded-lg bg-surface-2 border border-surface-3 text-ink-muted text-xs hover:bg-surface-3 transition-colors"
                 >
                   <Mail size={14} />
@@ -325,7 +323,7 @@ export default function TeamDetailPage() {
                 </button>
                 {typeof navigator.share === 'function' && (
                   <button
-                    onClick={() => shareViaNative(getInviteUrl(shareInvite!))}
+                    onClick={() => shareViaNative(shareLink.url)}
                     className="flex-1 flex items-center justify-center gap-2 py-2 rounded-lg bg-surface-2 border border-surface-3 text-ink-muted text-xs hover:bg-surface-3 transition-colors"
                   >
                     <Share2 size={14} />
@@ -335,7 +333,7 @@ export default function TeamDetailPage() {
               </div>
 
               <button
-                onClick={() => setShareInvite(null)}
+                onClick={() => setShareLink(null)}
                 className="text-xs text-ink-faint hover:text-ink-muted w-full text-center py-1"
               >
                 {t('teamDetail.differentLink')}
@@ -417,9 +415,9 @@ export default function TeamDetailPage() {
           <h2 className="text-xs text-ink-faint uppercase tracking-wider mb-2">{t('teamDetail.pendingInvites')}</h2>
           <div className="bg-surface-1 rounded-xl divide-y divide-surface-3">
             {team.invites.map((invite, i) => (
-              <div key={invite.token ?? invite.email ?? i} className="flex items-center gap-3 px-4 py-3">
+              <div key={invite.tokenHash ?? (invite.email || i)} className="flex items-center gap-3 px-4 py-3">
                 <div className="flex-1 min-w-0">
-                  {invite.token ? (
+                  {isLinkInvite(invite) ? (
                     <div className="text-sm text-ink-muted flex items-center gap-1.5">
                       <Link2 size={12} className="shrink-0" />
                       {t('teamDetail.linkInvite')}
@@ -431,7 +429,7 @@ export default function TeamDetailPage() {
                 </div>
                 {isOwner && (
                   <button
-                    onClick={() => handleRevokeInvite(invite.email, invite.token)}
+                    onClick={() => handleRevokeInvite(invite)}
                     className="p-1.5 text-ink-faint hover:text-red-400 rounded"
                     title={t('teamDetail.revokeInvite')}
                   >

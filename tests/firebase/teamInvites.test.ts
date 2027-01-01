@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { randomUUID } from 'crypto'
 import { doc, setDoc, getDoc } from 'firebase/firestore'
-import { withAccessFields } from '../../src/utils/teamAccess'
+import { withAccessFields, hashInviteToken } from '../../src/utils/teamAccess'
 import type { Team } from '../../src/types'
 import { testUser, cleanupUsers, type TestUser } from './helpers'
 
@@ -64,6 +64,29 @@ describe('link invites', () => {
 
     const latecomer = await testUser('inv-latecomer')
     await expect(latecomer.call('acceptInvite', { teamId: team.id, token: 'tok-join' })).rejects.toThrow()
+  })
+
+  it('accepts a link whose token is stored only as a hash — and the hash itself is no key', async () => {
+    const tokenHash = await hashInviteToken('tok-hashed')
+    const { token: _raw, ...invite } = linkInvite('tok-hashed')
+    const team = await createTeam([{ ...invite, tokenHash }])
+    const reader = await testUser('inv-hash-reader')
+    await expect(reader.call('acceptInvite', { teamId: team.id, token: tokenHash })).rejects.toThrow()
+    const joined = await reader.call<Team>('acceptInvite', { teamId: team.id, token: 'tok-hashed' })
+    expect(joined.roles?.[reader.uid]).toBe('contributor')
+    expect(joined.invites).toEqual([])
+  })
+
+  it('never hands the raw tokens of other open links to a new member', async () => {
+    const team = await createTeam([linkInvite('tok-mine'), linkInvite('tok-other')])
+    const joiner = await testUser('inv-nosy')
+    const joined = await joiner.call<Team>('acceptInvite', { teamId: team.id, token: 'tok-mine' })
+    expect(joined.invites).toHaveLength(1)
+    expect(JSON.stringify(joined)).not.toContain('tok-other')
+    expect(JSON.stringify((await getDoc(doc(joiner.db, 'teams', team.id))).data())).not.toContain('tok-other')
+    // The other link still works
+    const second = await testUser('inv-second')
+    await expect(second.call('acceptInvite', { teamId: team.id, token: 'tok-other' })).resolves.toBeTruthy()
   })
 
   it('requires sign-in to accept', async () => {

@@ -27,7 +27,7 @@ import {
 import { firestore } from '@/firebase'
 import { db, markPending } from '@/db'
 import i18n from '@/i18n'
-import { withAccessFields, canEditTeamContent } from '@/utils/teamAccess'
+import { withAccessFields, withHashedTokens, canEditTeamContent } from '@/utils/teamAccess'
 import { normalizeSong } from '@/utils/songMeta'
 import { logDiag } from '@/utils/diagLog'
 import type { Book, Song, Setlist, SetlistItem, Team, SongNote, SyncState } from '@/types'
@@ -562,8 +562,12 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
   let remoteTeam = { ...teamSnap.data(), id: teamId } as Team
   // Migration: teams created before the access-control fields existed are
   // readable only by their owner until the owner's next sync writes them.
-  if (!remoteTeam.memberIds && remoteTeam.ownerId === userId) {
-    remoteTeam = withAccessFields(remoteTeam)
+  // Likewise raw invite link tokens from older app versions get hashed; the
+  // new updatedAt makes members replace their local copy of the raw token.
+  const hasRawTokens = remoteTeam.invites.some(i => i.token)
+  if ((!remoteTeam.memberIds || hasRawTokens) && remoteTeam.ownerId === userId) {
+    remoteTeam = withAccessFields(await withHashedTokens(remoteTeam))
+    if (hasRawTokens) remoteTeam.updatedAt = Date.now()
     await setDoc(doc(firestore!, 'teams', teamId), stripUndefined(remoteTeam))
   }
   const localTeam = await db.teams.get(remoteTeam.id)
@@ -853,7 +857,7 @@ export async function syncNow(userId: string, userEmail: string): Promise<void> 
 export async function syncTeam(team: Team): Promise<void> {
   if (!firestore) return
   const ref = doc(firestore, 'teams', team.id)
-  const write = (t: Team) => setDoc(ref, stripUndefined(withAccessFields(t)))
+  const write = async (t: Team) => setDoc(ref, stripUndefined(withAccessFields(await withHashedTokens(t))))
   try {
     await write(team)
   } catch (err) {

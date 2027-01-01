@@ -1,4 +1,24 @@
-import type { Team, TeamMemberRole } from '@/types'
+import type { Team, TeamInvite, TeamMemberRole } from '@/types'
+
+/** True for invites by link (as opposed to invites addressed to an email). */
+export function isLinkInvite(invite: TeamInvite): boolean {
+  return !!(invite.tokenHash || invite.token)
+}
+
+/** SHA-256 (hex) of an invite link token — what the team document stores. */
+export async function hashInviteToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Replace raw link tokens written by older app versions with their hash. */
+export async function withHashedTokens(team: Team): Promise<Team> {
+  if (!team.invites.some(i => i.token)) return team
+  const invites = await Promise.all(team.invites.map(async ({ token, ...invite }) =>
+    token ? { ...invite, tokenHash: await hashInviteToken(token) } : invite
+  ))
+  return { ...team, invites }
+}
 
 /**
  * Recompute the access-control fields of a team document from its members,
@@ -16,7 +36,7 @@ export function withAccessFields(team: Team): Team {
 
   const inviteEmails = [...new Set(
     team.invites
-      .filter(i => !i.token && i.email)
+      .filter(i => !isLinkInvite(i) && i.email)
       .map(i => i.email.trim().toLowerCase())
   )]
 
