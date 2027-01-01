@@ -49,7 +49,7 @@ export default function TeamDetailPage() {
     if (!id || !firebaseConfigured || !firestore) return
     const unsub = onSnapshot(fsDoc(firestore, 'teams', id), async snap => {
       if (!snap.exists()) return
-      const remote = snap.data() as Team
+      const remote = { ...snap.data(), id } as Team
       // Only update if remote is newer than local
       const local = await db.teams.get(id)
       if (!local || remote.updatedAt > local.updatedAt) {

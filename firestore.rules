@@ -15,7 +15,10 @@ service cloud.firestore {
     //   roles     — uid → 'owner' | 'contributor' | 'reader', for write checks
     // Only the owner writes the team document from the client. Accepting and
     // declining invites run in Cloud Functions (Admin SDK, bypasses rules)
-    // after the invite is verified server-side.
+    // after the invite is verified server-side. That is also the only way to
+    // become a member: the owner may remove members but not add them, or anyone
+    // could put a stranger into their team — whose app would then download the
+    // team's content without that person ever having accepted an invite.
     // Teams created before these fields existed stay reachable by their owner
     // (ownerId) until the owner's next sync backfills them.
     function signedIn() {
@@ -40,17 +43,23 @@ service cloud.firestore {
                       || request.auth.uid in resource.data.get('memberIds', []));
       // A new team starts with only its creator as owner.
       allow create: if signedIn()
+                    && request.resource.data.id == teamId
                     && request.resource.data.ownerId == request.auth.uid
                     && request.resource.data.memberIds == [request.auth.uid]
                     && request.resource.data.roles.keys().hasOnly([request.auth.uid])
                     && request.resource.data.roles[request.auth.uid] == 'owner'
                     && request.resource.data.members.size() == 0;
-      // Owner manages name, members, roles and invites; ownership can't move.
+      // Owner manages name, roles and invites and removes members; ownership
+      // can't move. Teams from before memberIds existed may be backfilled once.
       allow update: if signedIn()
                     && resource.data.ownerId == request.auth.uid
                     && request.resource.data.ownerId == request.auth.uid
+                    && request.resource.data.id == teamId
                     && request.resource.data.roles[request.auth.uid] == 'owner'
-                    && request.auth.uid in request.resource.data.memberIds;
+                    && request.auth.uid in request.resource.data.memberIds
+                    && request.resource.data.roles.keys().hasOnly(request.resource.data.memberIds)
+                    && (!('memberIds' in resource.data)
+                        || resource.data.memberIds.hasAll(request.resource.data.memberIds));
       allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
     }
 

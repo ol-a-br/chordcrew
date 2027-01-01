@@ -158,6 +158,38 @@ describe('/teams — team document', () => {
     await assertFails(deleteDoc(doc(stranger.db, 'teams', team.id)))
   })
 
+  it('does not let an owner add members without an accepted invite', async () => {
+    const team = await seedTeam()
+    const stranger = await testUser('rules-unwilling')
+    const ref = doc(alice.db, 'teams', team.id)
+    await assertFails(setDoc(ref, withAccessFields({
+      ...team,
+      members: [...team.members, { userId: stranger.uid, email: 'x', displayName: 'X', role: 'reader' }],
+    })))
+    await assertFails(updateDoc(ref, { memberIds: [...team.memberIds!, stranger.uid] }))
+    await assertFails(updateDoc(ref, { [`roles.${stranger.uid}`]: 'contributor' }))
+    // Swapping a member for someone else is adding, too
+    await assertFails(setDoc(ref, withAccessFields({
+      ...team, members: [{ userId: stranger.uid, email: 'x', displayName: 'X', role: 'reader' }],
+    })))
+  })
+
+  it('still lets the owner change roles and invite', async () => {
+    const team = await seedTeam()
+    await assertSucceeds(setDoc(doc(alice.db, 'teams', team.id), withAccessFields({
+      ...team,
+      members: team.members.map(m => m.userId === carol.uid ? { ...m, role: 'contributor' as const } : m),
+      invites: [{ email: 'new@example.com', role: 'reader', invitedAt: 1 }],
+    })))
+  })
+
+  it('rejects a team document that carries another team’s id', async () => {
+    const team = await seedTeam()
+    await assertFails(updateDoc(doc(alice.db, 'teams', team.id), { id: 'other-team' }))
+    const mine = withAccessFields(newTeam(alice))
+    await assertFails(setDoc(doc(alice.db, 'teams', randomUUID()), mine))
+  })
+
   it('removes access as soon as the owner removes a member', async () => {
     const team = await seedTeam()
     await setDoc(doc(alice.db, 'teams', team.id), withAccessFields({

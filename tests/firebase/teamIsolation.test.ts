@@ -205,4 +205,17 @@ describe('legitimate team changes still arrive', () => {
     await fresh.sync()
     expect(await fresh.db.setlists.get(l.id)).toMatchObject({ name: 'Sunday', sharedTeamId: team.id })
   })
+
+  it('an owner device that missed a member removal does not bring the member back', async () => {
+    const first = await device(attacker, 'attacker@example.com')
+    const team = await createTeam(first, attacker, [victim])
+    const stale = await first.db.teams.get(team.id) as Team
+    await first.syncTeam({ ...stale, members: [], updatedAt: stale.updatedAt + 1 })
+
+    await first.syncTeam({ ...stale, name: 'Renamed offline', updatedAt: stale.updatedAt + 2 })
+    const cloud = (await getDoc(doc(attacker.db, 'teams', team.id))).data() as Team
+    expect(cloud.name).toBe('Renamed offline')
+    expect(cloud.memberIds).toEqual([attacker.uid])
+    expect((await first.db.teams.get(team.id))?.members).toEqual([])
+  })
 })

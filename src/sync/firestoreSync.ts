@@ -852,7 +852,23 @@ export async function syncNow(userId: string, userEmail: string): Promise<void> 
 /** Write a team document to Firestore (called after creating/updating a team). */
 export async function syncTeam(team: Team): Promise<void> {
   if (!firestore) return
-  await setDoc(doc(firestore, 'teams', team.id), stripUndefined(withAccessFields(team)))
+  const ref = doc(firestore, 'teams', team.id)
+  const write = (t: Team) => setDoc(ref, stripUndefined(withAccessFields(t)))
+  try {
+    await write(team)
+  } catch (err) {
+    // The rules let nobody add members directly. If this device missed that a
+    // member was removed elsewhere, its copy would bring them back: drop
+    // everyone who is no longer in the cloud copy and try once more.
+    const cloud = (err as { code?: unknown }).code === 'permission-denied'
+      ? await getDoc(ref).then(snap => snap.data() as Team | undefined).catch(() => undefined)
+      : undefined
+    const members = team.members.filter(m => cloud?.memberIds?.includes(m.userId))
+    if (!cloud?.memberIds || members.length === team.members.length) throw err
+    const corrected = { ...team, members }
+    await write(corrected)
+    await db.teams.put(corrected)
+  }
 }
 
 /**
