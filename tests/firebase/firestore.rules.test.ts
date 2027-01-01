@@ -265,6 +265,9 @@ describe('/feedback', () => {
     await assertFails(addDoc(collection(alice.db, 'feedback'), feedback(alice.uid, { category: 'spam' })))
     await assertFails(addDoc(collection(alice.db, 'feedback'), feedback(alice.uid, { message: 'x'.repeat(5001) })))
     await assertFails(addDoc(collection(alice.db, 'feedback'), feedback(alice.uid, { extra: true })))
+    await assertFails(addDoc(collection(alice.db, 'feedback'), feedback(alice.uid, { displayName: 'x'.repeat(201) })))
+    await assertFails(addDoc(collection(alice.db, 'feedback'), feedback(alice.uid, { appVersion: { nested: 'x' } })))
+    await assertFails(addDoc(collection(alice.db, 'feedback'), feedback(alice.uid, { submittedAt: 'yesterday' })))
   })
 })
 

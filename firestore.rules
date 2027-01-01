@@ -103,6 +103,9 @@ service cloud.firestore {
     // In-app feedback (FeedbackModal) — write-only for signed-in users, in
     // their own name. Nobody reads it from the client; the maintainer exports
     // it with the Admin SDK (scripts/export-feedback.mjs).
+    function shortString(field, maxSize) {
+      return request.resource.data[field] is string && request.resource.data[field].size() <= maxSize;
+    }
     match /feedback/{feedbackId} {
       allow create: if request.auth != null
                     && request.resource.data.keys().hasOnly([
@@ -114,7 +117,10 @@ service cloud.firestore {
                     && request.resource.data.category in ['general', 'bug', 'feature']
                     && request.resource.data.message is string
                     && request.resource.data.message.size() > 0
-                    && request.resource.data.message.size() <= 5000;
+                    && request.resource.data.message.size() <= 5000
+                    && shortString('userEmail', 320) && shortString('displayName', 200)
+                    && shortString('appVersion', 50) && shortString('language', 20)
+                    && request.resource.data.submittedAt is number;
     }
 
     // Anything not matched above (any other collection) is denied.
