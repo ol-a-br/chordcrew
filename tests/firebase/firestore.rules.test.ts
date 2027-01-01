@@ -190,6 +190,11 @@ describe('/teams — team document', () => {
     await assertFails(setDoc(doc(alice.db, 'teams', randomUUID()), mine))
   })
 
+  it('lets nobody delete the team document directly — that would orphan its content', async () => {
+    const team = await seedTeam()
+    for (const user of [alice, bob, carol]) await assertFails(deleteDoc(doc(user.db, 'teams', team.id)))
+  })
+
   it('removes access as soon as the owner removes a member', async () => {
     const team = await seedTeam()
     await setDoc(doc(alice.db, 'teams', team.id), withAccessFields({

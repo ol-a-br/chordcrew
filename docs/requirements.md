@@ -249,6 +249,7 @@ Opening a song sends its guitar rig and tempo to a Kemper Profiler over Web MIDI
 | TEAMS-08 | Reader role: view and transpose; no edit or delete. | done |
 | TEAMS-09 | Contributor role: add, edit, delete songs and setlists within team space. | done |
 | TEAMS-10 | Owner role: all Contributor rights plus membership and role management. | done |
+| TEAMS-11 | The owner can delete a team entirely: songs, books, setlists, invites and access are removed in the cloud at once, on the owner's device at once, and on all other members' devices at their next sync. Songs copied to personal books and private notes stay. Requires typing the team name; a click or Enter is not enough. | done |
 
 ---
 

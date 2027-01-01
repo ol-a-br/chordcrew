@@ -38,7 +38,8 @@ directly.
 ChordCrew is a **client-side Progressive Web App** backed by Firebase. Its only
 server-side code is a small set of Cloud Functions in `functions/`: the
 ChurchTools proxy (`ctProxy`) and the team-invite callables
-(`listMyInvites`, `previewInvite`, `acceptInvite`, `declineInvite`).
+(`listMyInvites`, `previewInvite`, `acceptInvite`, `declineInvite`) and
+`deleteTeam`, which lets an owner delete their team with all its content.
 
 | Component | In scope |
 |-----------|----------|

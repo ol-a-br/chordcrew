@@ -60,7 +60,9 @@ service cloud.firestore {
                     && request.resource.data.roles.keys().hasOnly(request.resource.data.memberIds)
                     && (!('memberIds' in resource.data)
                         || resource.data.memberIds.hasAll(request.resource.data.memberIds));
-      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      // Teams are deleted by the deleteTeam Cloud Function only: deleting just
+      // this document would leave the team's songs and setlists behind.
+      allow delete: if false;
     }
 
     // Team songs, books, setlists, setlistItems, deletions: members read,

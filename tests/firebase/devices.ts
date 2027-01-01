@@ -28,6 +28,8 @@ export interface Device {
   markPending: typeof import('@/db')['markPending']
   markDeleted: typeof import('@/db')['markDeleted']
   syncTeam: typeof import('@/sync/firestoreSync')['syncTeam']
+  /** What the app does once the owner confirmed deleting a team */
+  deleteTeam: (teamId: string) => Promise<void>
   /** Run the app's "Sync Now" on this device */
   sync: () => Promise<void>
 }
@@ -46,17 +48,19 @@ export async function device(user: TestUser, email: string): Promise<Device> {
   const { default: Dexie } = await import('dexie')
   Dexie.dependencies.indexedDB = new IDBFactory()
   Dexie.dependencies.IDBKeyRange = IDBKeyRange
-  vi.doMock('@/firebase', () => ({ firestore: user.db, auth: null, appCheck: null, firebaseConfigured: true }))
+  vi.doMock('@/firebase', () => ({ app: user.app, firestore: user.db, auth: null, appCheck: null, firebaseConfigured: true }))
   // Messages are not under test; the real module needs a DOM
   vi.doMock('@/i18n', () => ({ default: { t: (key: string, opts?: object) => `${key} ${JSON.stringify(opts ?? {})}` } }))
   const dbModule = await import('@/db')
   const syncModule = await import('@/sync/firestoreSync')
+  const deletionModule = await import('@/sync/teamDeletion')
   const id = ++deviceCounter
   return {
     db: dbModule.db,
     markPending: dbModule.markPending,
     markDeleted: dbModule.markDeleted,
     syncTeam: syncModule.syncTeam,
+    deleteTeam: teamId => deletionModule.deleteTeamEverywhere(teamId, user.uid),
     sync: async () => {
       activate()
       await syncModule.syncNow(user.uid, email).catch(err => {

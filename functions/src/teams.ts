@@ -1,5 +1,5 @@
 /**
- * Team invite Cloud Functions.
+ * Team Cloud Functions: invites and deleting a team.
  *
  * Firestore rules only let a team's owner write the team document, so every
  * membership change a non-owner makes — accepting or declining an invite —
@@ -9,6 +9,7 @@
  *   acceptInvite   { teamId, token? } → adds the caller as a member
  *   declineInvite  { teamId }         → removes the caller's email invite
  *   listMyInvites  {}                 → pending email invites for the caller
+ *   deleteTeam     { teamId }         → deletes the caller's own team entirely
  *
  * Link invites carry a random token, of which the team document (readable by
  * every member) stores only the SHA-256; email invites match the caller's
@@ -115,6 +116,9 @@ export function findInvite(team: Team, email: string, token: string): TeamInvite
 }
 
 function teamRef(teamId: string) {
+  // doc('a/songs/b') would address a document inside a team, which its
+  // contributors can write — never treat one of those as a team.
+  if (teamId.includes('/')) throw new HttpsError('invalid-argument', 'Invalid teamId.')
   return getFirestore().collection('teams').doc(teamId)
 }
 
@@ -225,3 +229,67 @@ export const listMyInvites = callable.onCall(async (_data, context) => {
       role: findInvite(team, caller.email, '')?.role ?? 'reader',
     }))
 })
+
+/**
+ * Delete a team with everything in it: songs, books, setlists, open invites
+ * and every member's access. Runs here rather than in the app because it must
+ * lock members out first, and must finish even if the owner's device goes
+ * offline halfway.
+ *
+ * Every member gets a `team` entry in their personal deletion log; their
+ * devices drop the team's content at the next sync (src/sync/teamDeletion.ts).
+ *
+ * Safe to repeat: until the last step the team document still exists and
+ * belongs to the caller, so a failed run can simply be started again.
+ */
+export const deleteTeam = functions
+  .region('europe-west1')
+  .runWith({ timeoutSeconds: 300, maxInstances: 10, enforceAppCheck: ENFORCE_APP_CHECK })
+  .https.onCall(async (data, context) => {
+    logAppCheck('deleteTeam', context.app ? 'verified' : 'missing')
+    const caller = requireCaller(context)
+    const teamId = stringArg(data, 'teamId', true)
+    const firestore = getFirestore()
+    const ref = teamRef(teamId)
+
+    const logEntry = { entityId: teamId, entityType: 'team', deletedAt: Date.now() }
+    // Prefixed: a team id is chosen by its owner and must not be able to
+    // replace another entry in a member's log.
+    const logRef = (uid: string) =>
+      firestore.collection('users').doc(uid).collection('deletions').doc(`team:${teamId}`)
+
+    // 1. Lock everyone else out, so nobody can add content while it is being
+    //    deleted, and tell their devices. Only memberIds counts here: the rules
+    //    make sure it lists people who accepted an invite, unlike members[].
+    //    updatedAt stays as it is so that open apps don't store this state.
+    await firestore.runTransaction(async tx => {
+      const team = (await tx.get(ref)).data() as Team | undefined
+      // Same answer for both cases — see invalidInvite()
+      if (team?.ownerId !== caller.uid) {
+        throw new HttpsError('not-found', 'No such team.', { reason: 'no-such-team' })
+      }
+      for (const uid of team.memberIds ?? []) {
+        if (uid !== caller.uid) tx.set(logRef(uid), logEntry)
+      }
+      tx.update(ref, {
+        members: [], invites: [], inviteEmails: [],
+        memberIds: [caller.uid], roles: { [caller.uid]: 'owner' },
+      })
+    })
+
+    // 2. The caller's public share links of team setlists. Only their own: a
+    //    share has the id of its setlist, and setlist ids can be made up.
+    const setlists = await ref.collection('setlists').select().get()
+    if (!setlists.empty) {
+      const shares = await firestore.getAll(...setlists.docs.map(d => firestore.collection('shares').doc(d.id)))
+      await Promise.all(shares.filter(s => s.data()?.ownerId === caller.uid).map(s => s.ref.delete()))
+    }
+
+    // 3. All content, then the team itself. In this order: once the team
+    //    document is gone, leftovers could no longer be found or cleaned up.
+    for (const coll of await ref.listCollections()) await firestore.recursiveDelete(coll)
+    await firestore.batch().delete(ref).set(logRef(caller.uid), logEntry).commit()
+
+    functions.logger.info('deleteTeam', { teamId, uid: caller.uid })
+    return { ok: true }
+  })

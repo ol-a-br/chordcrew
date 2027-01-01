@@ -4,13 +4,14 @@
 
 - `status`: `'unconfigured' | 'clean' | 'pending' | 'syncing' | 'error'`
 - Every Dexie write calls `markPending(entityType, id)` which inserts/updates a `SyncState` row
-- `syncNow()`: `repairOrphaned()` (once per device) → `queueUnsyncedSetlists()` → `uploadPending()` → `downloadPersonal()` → `downloadTeams()`
+- `syncNow()`: `applyTeamDeletions()` (teams deleted by their owner) → `repairOrphaned()` (once per device) → `queueUnsyncedSetlists()` → `uploadPending()` → `downloadPersonal()` → `downloadTeams()`
 - **A failure never hides the rest**: a failed entity upload or team download is collected (entity stays pending), the remaining steps still run, and `syncNow` throws one combined message at the end. Every failure also goes to the diagnostics log (`logDiag('sync', …)`, Settings → Diagnostics). Never swallow a sync error with a bare `console.warn`. Teams the user has left are the one expected failure (logged as info).
 - **Every local write must call `markPending`**. `queueUnsyncedSetlists()` is the safety net for setlists that never entered the queue (the old Duplicate button). Downloaded setlists (personal and team) get a clean SyncState so the net can tell them apart
 - Mark states clean with `markClean()`, never with a plain `put`: an edit made while the upload ran bumps `localVersion` and must stay pending
 - When the cloud copy of a pending setlist is newer, the upload takes the cloud copy **with its slots** (`pullSetlistItems`). The download pass would skip them because both copies then have the same `updatedAt`
 - Moving a setlist (personal ↔ team, team ↔ team): after uploading to the new place, `removeStaleSetlistCopies()` deletes the old copy. In a team space it also writes a deletion-log entry dated just before the move, so the old team's members drop it while the moved copy survives
 - **Team isolation**: all content shares the same local tables, but team records are written by other people and ids are not secret. A record (or deletion-log entry) from team T may only create content or change what already belongs to T on this device; anything else is ignored and logged. A record that changed space is accepted only when it is gone from its old place (`hasLeft()`), never because the incoming record says so. Read team collections through `teamRecords()`, pin `sharedTeamId`/`id` on write, and keep `tests/firebase/teamIsolation.test.ts` passing
+- Deleted teams: `teamDeletion.ts` removes the team's books, songs, setlists and the user's personal cloud copies of them, scoped by `sharedTeamId` on this device — the log entry names only the team. Covered by `tests/firebase/teamDeletion.test.ts`
 - Covered by `tests/firebase/setlistSync.test.ts` (`npm run test:firebase`): two devices or team members, each with its own fake IndexedDB, syncing through the emulator
 - `stripUndefined()` in `firestoreSync.ts` strips `undefined` fields before Firestore writes (Firestore rejects them)
 - Team songs are uploaded to both `/users/{uid}/songs/{id}` and `/teams/{teamId}/songs/{id}` when the song's book has `sharedTeamId`

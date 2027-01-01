@@ -9,6 +9,7 @@ import { syncTeam } from '@/sync/firestoreSync'
 import { hashInviteToken, isLinkInvite } from '@/utils/teamAccess'
 import { firestore, firebaseConfigured } from '@/firebase'
 import { Button } from '@/components/shared/Button'
+import { DeleteTeamDialog } from '@/components/teams/DeleteTeamDialog'
 import { useAuth } from '@/auth/AuthContext'
 import type { Team, TeamMember, TeamInvite, TeamMemberRole } from '@/types'
 
@@ -39,6 +40,7 @@ export default function TeamDetailPage() {
   const [showSharePanel, setShowSharePanel] = useState(false)
   const [linkCopied, setLinkCopied] = useState(false)
   const [generatingLink, setGeneratingLink] = useState(false)
+  const [showDelete, setShowDelete] = useState(false)
   // The link is only known right after it was generated — the team document stores just the token's hash
   const [shareLink, setShareLink] = useState<{ url: string; tokenHash: string } | null>(null)
 
@@ -57,7 +59,7 @@ export default function TeamDetailPage() {
       if (!local || remote.updatedAt > local.updatedAt) {
         await db.teams.put(remote)
       }
-    })
+    }, () => { /* access ended: the team was deleted or the user removed — the next sync cleans up */ })
     return unsub
   }, [id])
 
@@ -188,12 +190,6 @@ export default function TeamDetailPage() {
       updatedAt: Date.now(),
     }
     await saveTeam(updated)
-  }
-
-  const handleDeleteTeam = async () => {
-    if (!confirm(t('teamDetail.deleteConfirm', { team: team.name }))) return
-    await db.teams.delete(team.id)
-    navigate('/teams')
   }
 
   return (
@@ -465,12 +461,20 @@ export default function TeamDetailPage() {
           <h2 className="text-xs text-ink-faint uppercase tracking-wider mb-2">{t('teamDetail.dangerZone')}</h2>
           <div className="bg-surface-1 rounded-xl px-4 py-3 space-y-3">
             <p className="text-xs text-ink-muted">{t('teamDetail.deleteHint')}</p>
-            <Button variant="danger" size="sm" onClick={handleDeleteTeam}>
+            <Button variant="danger" size="sm" onClick={() => setShowDelete(true)}>
               <Trash2 size={14} />
               {t('teamDetail.deleteTeam')}
             </Button>
           </div>
         </section>
+      )}
+      {showDelete && isOwner && user && (
+        <DeleteTeamDialog
+          team={team}
+          userId={user.id}
+          onDeleted={() => navigate('/teams')}
+          onClose={() => setShowDelete(false)}
+        />
       )}
     </div>
   )

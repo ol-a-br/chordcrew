@@ -30,6 +30,7 @@ import i18n from '@/i18n'
 import { withAccessFields, withHashedTokens, canEditTeamContent } from '@/utils/teamAccess'
 import { normalizeSong } from '@/utils/songMeta'
 import { logDiag } from '@/utils/diagLog'
+import { applyTeamDeletions } from './teamDeletion'
 import type { Book, Song, Setlist, SetlistItem, Team, SongNote, SyncState } from '@/types'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -830,6 +831,8 @@ export async function syncNow(userId: string, userEmail: string): Promise<void> 
   logDiag('sync', 'info', `Sync started (${pendingBefore} queued, online=${navigator.onLine})`)
   const failures: string[] = []
   try {
+    // Before any upload: changes to a team that was deleted meanwhile have nowhere to go
+    await applyTeamDeletions(userId)
     // One-time repair; if it fails it runs again next sync — never block the sync on it
     await repairOrphaned(userId).catch(err => {
       logDiag('sync', 'error', 'One-time repair of never-uploaded data failed', err)

@@ -1,5 +1,5 @@
 /**
- * Client wrappers for the team invite Cloud Functions (functions/src/teams.ts).
+ * Client wrappers for the team Cloud Functions (functions/src/teams.ts).
  * Accepting or declining an invite changes team membership, which the
  * Firestore rules only allow the team owner to do directly — so these flows
  * go through server-side functions that verify the invite first.
@@ -27,9 +27,9 @@ export interface PendingInvite {
   role: 'contributor' | 'reader'
 }
 
-async function call<Req, Res>(name: string, data: Req): Promise<Res> {
+async function call<Req, Res>(name: string, data: Req, timeout?: number): Promise<Res> {
   if (!app) throw new Error('Firebase not configured')
-  const fn = httpsCallable<Req, Res>(getFunctions(app, REGION), name)
+  const fn = httpsCallable<Req, Res>(getFunctions(app, REGION), name, timeout ? { timeout } : undefined)
   return (await fn(data)).data
 }
 
@@ -48,4 +48,9 @@ export function declineInvite(teamId: string): Promise<{ ok: boolean }> {
 
 export function listMyInvites(): Promise<PendingInvite[]> {
   return call('listMyInvites', {})
+}
+
+/** Delete the caller's own team in the cloud, for everyone. Use deleteTeamEverywhere() (teamDeletion.ts). */
+export function deleteTeamInCloud(teamId: string): Promise<{ ok: boolean }> {
+  return call('deleteTeam', { teamId }, 300_000)
 }

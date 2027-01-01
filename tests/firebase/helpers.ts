@@ -19,6 +19,7 @@ export const FIRESTORE = { host: firestoreHost, port: Number(firestorePort) }
 
 export interface TestUser {
   uid: string
+  app: FirebaseApp
   db: Firestore
   idToken: () => Promise<string>
   call: <T = unknown>(name: string, data?: unknown) => Promise<T>
@@ -50,6 +51,7 @@ export async function testUser(sub: string | null, email = `${sub}@example.com`,
 
   return {
     uid: auth.currentUser?.uid ?? '',
+    app,
     db,
     idToken: async () => auth.currentUser ? auth.currentUser.getIdToken() : '',
     call: async <T>(name: string, data: unknown = {}) => (await httpsCallable(fns, name)(data)).data as T,
