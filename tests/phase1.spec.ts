@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect } from './fixtures'
+import type { Page } from '@playwright/test'
 import path from 'path'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -48,6 +49,14 @@ async function setSongContent(page: Page, songId: string, content: string) {
           const song = getReq.result
           if (!song) { reject(new Error('Song not found')); return }
           song.transcription.content = newContent
+          // Like the app: the song fields are derived from the ChordPro text (src/utils/songMeta.ts)
+          const dir = (name: string) => newContent.match(new RegExp(`\\{${name}\\s*:\\s*([^}]+)\\}`, 'i'))?.[1]?.trim()
+          song.title = dir('title') ?? song.title
+          song.artist = dir('artist') ?? ''
+          song.transcription.key = dir('key') ?? ''
+          song.transcription.tempo = parseInt(dir('tempo') ?? '0', 10) || 0
+          song.transcription.capo = parseInt(dir('capo') ?? '0', 10) || 0
+          song.transcription.timeSignature = dir('time') ?? ''
           song.updatedAt = Date.now()
           store.put(song)
           tx.oncomplete = () => resolve()
@@ -453,4 +462,98 @@ test('chord text color is light yellow (not amber)', async ({ page }) => {
   })
   // #fde68a = rgb(253, 230, 138) — light yellow
   expect(chordColor).toBe('rgb(253, 230, 138)')
+})
+
+test('"Always show notes" keeps the note open in viewer and performance', async ({ page }) => {
+  await waitForApp(page)
+  const songId = await createSong(page)
+
+  // Write a note and enable the setting directly in IndexedDB
+  await page.evaluate(([id]) => {
+    return new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open('ChordCrewDB')
+      req.onsuccess = (e) => {
+        const db = (e.target as IDBOpenDBRequest).result
+        const tx = db.transaction(['songNotes', 'settings'], 'readwrite')
+        tx.objectStore('songNotes').put({ id: `local:${id}`, songId: id, userId: 'local', content: 'Capo 2 — soft intro', updatedAt: Date.now() })
+        const settings = tx.objectStore('settings')
+        const get = settings.get('app')
+        get.onsuccess = () => settings.put({ ...(get.result ?? {}), id: 'app', notesAlwaysShow: true })
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+      }
+      req.onerror = () => reject(req.error)
+    })
+  }, [songId] as [string])
+
+  await page.goto(`/view/${songId}`)
+  await expect(page.locator('textarea')).toHaveValue('Capo 2 — soft intro', { timeout: 5000 })
+
+  await page.goto(`/perform/${songId}`)
+  const note = page.locator('textarea')
+  await expect(note).toHaveValue('Capo 2 — soft intro', { timeout: 5000 })
+  // Past the default 2 s auto-hide: still visible
+  await page.waitForTimeout(3000)
+  await expect(note).toBeVisible()
+
+  // The open note must not grab focus, or it swallows the pedal's arrow keys
+  await expect(note).not.toBeFocused()
+  // Tapping into it starts editing; Escape hands the keys back to the pedal
+  await note.click()
+  await expect(note).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(note).not.toBeFocused()
+})
+
+/** Write a note for the local guest and patch the app settings in IndexedDB */
+async function setNoteAndSettings(page: Page, songId: string, note: string, settings: Record<string, unknown>) {
+  await page.evaluate(([id, text, patch]) => {
+    return new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open('ChordCrewDB')
+      req.onsuccess = (e) => {
+        const db = (e.target as IDBOpenDBRequest).result
+        const tx = db.transaction(['songNotes', 'settings'], 'readwrite')
+        tx.objectStore('songNotes').put({ id: `local:${id}`, songId: id, userId: 'local', content: text, updatedAt: Date.now() })
+        const store = tx.objectStore('settings')
+        const get = store.get('app')
+        get.onsuccess = () => store.put({ ...(get.result ?? {}), id: 'app', ...patch })
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+      }
+      req.onerror = () => reject(req.error)
+    })
+  }, [songId, note, settings] as [string, string, Record<string, unknown>])
+}
+
+test('permanent notes get their own area in performance mode and never cover the song', async ({ page }) => {
+  await waitForApp(page)
+  const songId = await createSong(page)
+  await setNoteAndSettings(page, songId, 'Capo 2', { notesAlwaysShow: true, notesPanelSize: 'medium' })
+
+  await page.goto(`/perform/${songId}`)
+  const docked = page.getByTestId('notes-docked')
+  await expect(docked).toBeVisible({ timeout: 5000 })
+  await expect(page.getByTestId('notes-overlay')).toHaveCount(0)
+
+  // The song's scroll area ends where the notes column begins
+  const song = await page.locator('.chordpro-output').evaluate(el => el.closest('.overflow-x-auto, .overflow-y-auto')!.getBoundingClientRect().right)
+  const notesBox = (await docked.boundingBox())!
+  expect(song).toBeLessThanOrEqual(notesBox.x + 1)
+  const mediumWidth = notesBox.width
+
+  // Smaller notes area → narrower column
+  await setNoteAndSettings(page, songId, 'Capo 2', { notesPanelSize: 'small' })
+  await page.reload()
+  await expect(docked).toBeVisible({ timeout: 5000 })
+  expect((await docked.boundingBox())!.width).toBeLessThan(mediumWidth)
+})
+
+test('brief auto-shown notes still float over the song', async ({ page }) => {
+  await waitForApp(page)
+  const songId = await createSong(page)
+  await setNoteAndSettings(page, songId, 'Capo 2', { notesAlwaysShow: false, noteAutoShowMs: 5000 })
+
+  await page.goto(`/perform/${songId}`)
+  await expect(page.getByTestId('notes-overlay')).toBeVisible({ timeout: 5000 })
+  await expect(page.getByTestId('notes-docked')).toHaveCount(0)
 })

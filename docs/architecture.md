@@ -84,9 +84,12 @@ useEffect() post-processing  (SongRenderer)
   ├─ Badge injection: [A] [B] B² (named section repeat tracking)
   ├─ Chorus detection: adds .chorus-section (vertical bar)
   ├─ Chord quality split: Am7 → A + m7 (slightly raised)
-  └─ Word-group pass: consecutive .column elements whose lyrics are mid-word
-     (no leading/trailing space) are wrapped in a .word-group span so that
-     flex-wrap:wrap on .row never splits a word across lines (RENDER-16)
+  ├─ Empty-chord merge: chordsheetjs's chordless split columns rejoin their predecessor
+  └─ Ruby conversion: each .column becomes <ruby>base<rt class="chord">…</rt></ruby>,
+     so the chord sits over its own syllable; the base holds only the first
+     word(s) (splitRubyBase), the rest follows as span.lyric-rest. A <wbr> after
+     each chord position gives Safari a break point — except where the chord is
+     inside a word ("[A]Herrlich[D]keit"), so the word never breaks (RENDER-16)
 ```
 
 ---
@@ -145,6 +148,12 @@ The `.env.local` file is gitignored (never committed). The values are baked into
 `prewarmSongCache` is called from `PerformancePage` 100 ms after the current song renders. It uses `setTimeout(0)` (not `requestIdleCallback`) so prewarming is scheduled on the next event-loop tick rather than waiting for browser idle time — critical on Android under Screen Wake Lock where idle rarely occurs.
 
 When a cross-song navigation happens, `navPending = true` prevents further swipe/tap navigation. `lastNavTime` is stamped **both** at navigation start and at render completion, so the 800 ms cooldown guard starts from when the song is actually ready — not from when `navigate()` was called.
+
+---
+
+## MIDI out (Kemper Profiler)
+
+`useSongMidi` (Viewer + Performance) hands each opened song's `{x_kemper_rig}` and `{tempo}` to `src/midi/midiService.ts`, which sends Bank Select/Program Change and — 300 ms later — the tempo (NRPN Rig Tempo) to the Web MIDI output chosen in Settings. Settings live in the local `settings` row (per device, not synced); the send path is silent and never prompts for permission. Protocol, design decisions, hardware checklist and sources: [`midi-kemper.md`](midi-kemper.md).
 
 ---
 

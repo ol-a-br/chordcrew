@@ -1,9 +1,10 @@
-import { useState, useMemo, useRef } from 'react'
+import { useState, useMemo, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import i18n from '@/i18n'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
-  Plus, Search, Star, BookOpen, ChevronRight, Music, Tag, Users,
+  Plus, Star, BookOpen, ChevronRight, Music, Tag, Users,
   CheckSquare, Square, Trash2, FolderInput, Pencil, Check, X, Upload,
   RefreshCw, Cloud, Hash,
 } from 'lucide-react'
@@ -12,6 +13,8 @@ import { db, generateId, markPending, markDeleted, getTeamRole, linkSongs } from
 import { deleteSongFromCloud } from '@/sync/firestoreSync'
 import { Button } from '@/components/shared/Button'
 import { buildSearchText, extractMeta } from '@/utils/chordpro'
+import { fuzzyMatch, fuzzyRank, compareFuzzyRank } from '@/utils/fuzzySearch'
+import { SearchInput } from '@/components/shared/SearchInput'
 import { useAuth } from '@/auth/AuthContext'
 import { useChurchTools } from '@/churchtools/ChurchToolsContext'
 import { ctDeleteSong, ctUpdateSong, ctGetAllSongs, ctPutSong } from '@/churchtools/api'
@@ -23,27 +26,14 @@ import type { Song, Book } from '@/types'
 
 type SortKey = 'title' | 'artist' | 'updatedAt' | 'savedAt' | 'accessedAt'
 
+// i18n keys of the sort options
 const SORT_LABELS: Record<SortKey, string> = {
-  title:      'Title',
-  artist:     'Artist',
-  updatedAt:  'Last edited',
-  savedAt:    'Date created',
-  accessedAt: 'Recently opened',
+  title:      'library.sortTitle',
+  artist:     'library.sortArtist',
+  updatedAt:  'library.sortUpdated',
+  savedAt:    'library.sortCreated',
+  accessedAt: 'library.sortAccessed',
 }
-
-const EMPTY_CHORDPRO = `{title:New Song}
-{subtitle:Artist Name}
-{key:G}
-{tempo:120}
-{time:4/4}
-
-[Verse 1]
-[G]Your lyrics [C]here
-[G]Second line [D]here
-
-[Chorus]
-[G]Chorus [C]lyrics [D]go [G]here
-`
 
 export default function LibraryPage() {
   const { t } = useTranslation()
@@ -51,7 +41,7 @@ export default function LibraryPage() {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [syncDialogSong, setSyncDialogSong] = useState<Song | null>(null)
-  const [activeBookId, setActiveBookId] = useState<string | 'all' | 'favorites'>('all')
+  const [activeBookId, setActiveBookId] = useState<string | 'all' | 'favorites' | 'unassigned'>('all')
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null)
   const [activeTag, setActiveTag] = useState<string | null>(null)
   const [activeKey, setActiveKey] = useState<string | null>(null)
@@ -80,6 +70,7 @@ export default function LibraryPage() {
   const [showOrganizeMenu, setShowOrganizeMenu] = useState(false)
   const [showCtCategoryMenu, setShowCtCategoryMenu] = useState(false)
   const [bulkToast, setBulkToast] = useState<string | null>(null)
+  const [deletingBook, setDeletingBook] = useState<Book | null>(null)
   const bulkToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const books    = useLiveQuery(() => db.books.toArray(), [])
@@ -94,7 +85,7 @@ export default function LibraryPage() {
 
   // Is the currently selected book a CT book?
   const activeBookIsCT = useMemo(() => {
-    if (activeBookId === 'all' || activeBookId === 'favorites') return false
+    if (activeBookId === 'all' || activeBookId === 'favorites' || activeBookId === 'unassigned') return false
     return (books ?? []).find(b => b.id === activeBookId)?.sourceType === 'churchtools'
   }, [activeBookId, books])
 
@@ -129,6 +120,20 @@ export default function LibraryPage() {
     return m
   }, [books])
 
+  // Songs whose book is missing (no bookId, or the book no longer exists locally).
+  // Shown under a virtual "(unassigned)" book that only appears when there are any.
+  // ChurchTools songs are excluded: the CT book is local-only, so CT songs that were
+  // edited (rig, tags…) and synced arrive on devices without CT with a missing book.
+  const unassignedSongs = useMemo(() => {
+    if (!allSongs || !books) return []
+    return allSongs.filter(s => s.ctSongId == null && (!s.bookId || !bookMap[s.bookId]))
+  }, [allSongs, books, bookMap])
+
+  // Leave the "(unassigned)" view once it empties — its nav item disappears
+  useEffect(() => {
+    if (activeBookId === 'unassigned' && books && unassignedSongs.length === 0) setActiveBookId('all')
+  }, [activeBookId, books, unassignedSongs.length])
+
   const songMap = useMemo(() => new Map((allSongs ?? []).map(s => [s.id, s])), [allSongs])
 
   const linkStatusMap = useMemo(() => {
@@ -149,7 +154,7 @@ export default function LibraryPage() {
 
   const isActiveReadOnly = useMemo(() => {
     if (activeTeamId) return activeTeamRole === 'reader'
-    if (activeBookId === 'all' || activeBookId === 'favorites') return false
+    if (activeBookId === 'all' || activeBookId === 'favorites' || activeBookId === 'unassigned') return false
     const book = (books ?? []).find(b => b.id === activeBookId)
     return book?.readOnly ?? false
   }, [activeTeamId, activeTeamRole, activeBookId, books])
@@ -175,6 +180,8 @@ export default function LibraryPage() {
       songs = songs.filter(s => bookTeamMap[s.bookId] === activeTeamId)
     } else if (activeBookId === 'favorites') {
       songs = songs.filter(s => s.isFavorite)
+    } else if (activeBookId === 'unassigned') {
+      songs = unassignedSongs
     } else if (activeBookId !== 'all') {
       songs = songs.filter(s => s.bookId === activeBookId)
     } else {
@@ -183,22 +190,31 @@ export default function LibraryPage() {
     if (activeTag) songs = songs.filter(s => s.tags.some(t => t.toLowerCase() === activeTag))
     if (activeKey) songs = songs.filter(s => s.transcription.key === activeKey)
     if (query.trim()) {
-      const q = query.toLowerCase()
-      songs = songs.filter(s => s.searchText.includes(q))
+      songs = songs.filter(s => fuzzyMatch(s.searchText, query))
     }
     return songs
-  }, [allSongs, activeBookId, activeTeamId, activeTag, activeKey, query, bookTeamMap])
+  }, [allSongs, unassignedSongs, activeBookId, activeTeamId, activeTag, activeKey, query, bookTeamMap])
 
   const sortedSongs = useMemo(() => {
     const s = [...filteredSongs]
-    switch (sortBy) {
-      case 'artist':     return s.sort((a, b) => (a.artist || '').localeCompare(b.artist || ''))
-      case 'updatedAt':  return s.sort((a, b) => b.updatedAt - a.updatedAt)
-      case 'savedAt':    return s.sort((a, b) => b.savedAt - a.savedAt)
-      case 'accessedAt': return s.sort((a, b) => ((b.accessedAt ?? 0) - (a.accessedAt ?? 0)))
-      default:           return s.sort((a, b) => a.title.localeCompare(b.title))
+    const bySortKey = (a: Song, b: Song) => {
+      switch (sortBy) {
+        case 'artist':     return (a.artist || '').localeCompare(b.artist || '')
+        case 'updatedAt':  return b.updatedAt - a.updatedAt
+        case 'savedAt':    return b.savedAt - a.savedAt
+        case 'accessedAt': return (b.accessedAt ?? 0) - (a.accessedAt ?? 0)
+        default:           return a.title.localeCompare(b.title)
+      }
     }
-  }, [filteredSongs, sortBy])
+
+    const q = query.trim()
+    if (!q) return s.sort(bySortKey)
+
+    // Relevance first: title matches, then other metadata (artist/tags), then
+    // matches that only turned up in the lyrics text.
+    const rankOf = (song: Song) => fuzzyRank([song.title, `${song.artist} ${song.tags.join(' ')}`, song.searchText], q)
+    return s.sort((a, b) => compareFuzzyRank(rankOf(a), rankOf(b)) || bySortKey(a, b))
+  }, [filteredSongs, sortBy, query])
 
   // Organize dropdown targets: personal books + contributor teams, minus current context
   const organizeTargets = useMemo(() => {
@@ -231,7 +247,7 @@ export default function LibraryPage() {
         const team = myTeams.find(t => t.id === activeTeamId)
         bookId = generateId()
         await db.books.add({
-          id: bookId, title: `${team?.name ?? 'Team'} Songs`,
+          id: bookId, title: t('library.teamBookName', { team: team?.name ?? t('library.teamFallback') }),
           author: user.displayName, ownerId: user.id,
           sharedTeamId: activeTeamId,
           readOnly: false, shareable: true,
@@ -240,21 +256,23 @@ export default function LibraryPage() {
         await markPending('book', bookId)
       }
     } else {
-      bookId = activeBookId === 'all' || activeBookId === 'favorites'
+      bookId = activeBookId === 'all' || activeBookId === 'favorites' || activeBookId === 'unassigned'
         ? (personalBooks?.[0]?.id ?? await ensureDefaultBook(user.id, user.displayName))
         : activeBookId
     }
 
     const id = generateId()
+    const title = t('library.newSong')
+    const content = t('library.newSongTemplate', { title })
     await db.songs.add({
       id, bookId,
-      title: 'New Song', artist: '',
+      title, artist: '',
       tags: [],
-      searchText: buildSearchText('New Song', '', [], EMPTY_CHORDPRO),
+      searchText: buildSearchText(title, '', [], content),
       isFavorite: false,
       savedAt: Date.now(), updatedAt: Date.now(),
       transcription: {
-        content: EMPTY_CHORDPRO,
+        content,
         key: 'G', capo: 0, tempo: 120,
         timeSignature: '4/4', duration: 0,
         chordNotation: 'standard',
@@ -299,8 +317,13 @@ export default function LibraryPage() {
 
   const bulkDelete = async () => {
     const count = selectedIds.size
-    if (!confirm(`Delete ${count} song${count !== 1 ? 's' : ''}? This cannot be undone.`)) return
-    const songs = sortedSongs.filter(s => selectedIds.has(s.id))
+    if (!confirm(t('library.bulkDeleteConfirm', { count }))) return
+    await deleteSongs(sortedSongs.filter(s => selectedIds.has(s.id)))
+    exitSelectMode()
+    showBulkToast(t('library.bulkDeleted', { count }))
+  }
+
+  const deleteSongs = async (songs: Song[]) => {
     for (const song of songs) {
       if (song.ctSongId != null) {
         // CT song: delete via CT API, then remove locally (no Firestore tombstone)
@@ -319,8 +342,6 @@ export default function LibraryPage() {
         await db.songs.delete(song.id)
       }
     }
-    exitSelectMode()
-    showBulkToast(`Deleted ${count} song${count !== 1 ? 's' : ''}`)
   }
 
   const ensureTeamBook = async (teamId: string, teamName: string): Promise<string> => {
@@ -328,8 +349,8 @@ export default function LibraryPage() {
     if (existing) return existing.id
     const bookId = generateId()
     await db.books.add({
-      id: bookId, title: `${teamName} Songs`,
-      author: user?.displayName ?? 'Team',
+      id: bookId, title: t('library.teamBookName', { team: teamName }),
+      author: user?.displayName ?? t('library.teamFallback'),
       ownerId: user?.id ?? '',
       sharedTeamId: teamId,
       readOnly: false, shareable: true,
@@ -365,7 +386,7 @@ export default function LibraryPage() {
     // Navigate to the target context
     if (targetType === 'team') handleTeamClick(targetId)
     else handleNavClick(targetId)
-    showBulkToast(`Copied ${songs.length} song${songs.length !== 1 ? 's' : ''} to ${targetLabel}`)
+    showBulkToast(t('library.bulkCopied', { count: songs.length, target: targetLabel }))
   }
 
   const bulkMoveTo = async (targetId: string, targetType: 'book' | 'team', targetLabel: string) => {
@@ -382,7 +403,7 @@ export default function LibraryPage() {
     exitSelectMode()
     if (targetType === 'team') handleTeamClick(targetId)
     else handleNavClick(targetId)
-    showBulkToast(`Moved ${songs.length} song${songs.length !== 1 ? 's' : ''} to ${targetLabel}`)
+    showBulkToast(t('library.bulkMoved', { count: songs.length, target: targetLabel }))
   }
 
   // ─── Bulk tag ─────────────────────────────────────────────────────────────────
@@ -404,7 +425,7 @@ export default function LibraryPage() {
     }
     setBulkTagInput('')
     setShowTagMenu(false)
-    showBulkToast(`Tagged ${songs.length} song${songs.length !== 1 ? 's' : ''} with "${normalized}"`)
+    showBulkToast(t('library.bulkTagged', { count: songs.length, tag: normalized }))
   }
 
   // ─── CT bulk ops ─────────────────────────────────────────────────────────────
@@ -423,7 +444,7 @@ export default function LibraryPage() {
       ctSongMap = new Map(all.map(s => [s.id, s]))
     } catch {
       exitSelectMode()
-      showBulkToast('Failed to load CT songs — check connection')
+      showBulkToast(t('library.ctLoadFailed'))
       return
     }
 
@@ -442,8 +463,8 @@ export default function LibraryPage() {
     exitSelectMode()
     showBulkToast(
       updated > 0
-        ? `Set category "${categoryName}" on ${updated} CT song${updated !== 1 ? 's' : ''}${skipped > 0 ? `, ${skipped} skipped` : ''}`
-        : `Category change failed — check CT permissions`
+        ? t('library.ctCategorySet', { count: updated, category: categoryName }) + (skipped > 0 ? t('library.ctSkipped', { count: skipped }) : '')
+        : t('library.ctCategoryFailed')
     )
   }
 
@@ -461,8 +482,8 @@ export default function LibraryPage() {
     exitSelectMode()
     showBulkToast(
       pushed > 0
-        ? `Pushed CCLI to ${pushed} CT song${pushed !== 1 ? 's' : ''}${skipped > 0 ? `, ${skipped} skipped` : ''}`
-        : `No CCLI matches found for selected songs`
+        ? t('library.ctCcliPushed', { count: pushed }) + (skipped > 0 ? t('library.ctSkipped', { count: skipped }) : '')
+        : t('library.ctNoCcliMatches')
     )
   }
 
@@ -494,7 +515,7 @@ export default function LibraryPage() {
       ctSongMap = new Map(all.map(s => [s.id, s]))
     } catch {
       exitSelectMode()
-      showBulkToast('Failed to load CT songs — check connection')
+      showBulkToast(t('library.ctLoadFailed'))
       return
     }
 
@@ -524,8 +545,8 @@ export default function LibraryPage() {
     exitSelectMode()
     showBulkToast(
       updated > 0
-        ? `Updated ${updated} CT song${updated !== 1 ? 's' : ''}${skipped > 0 ? `, ${skipped} skipped` : ''}`
-        : `No changes needed — ${skipped} songs had no local match or already matched`
+        ? t('library.ctUpdated', { count: updated }) + (skipped > 0 ? t('library.ctSkipped', { count: skipped }) : '')
+        : t('library.ctNoChanges', { count: skipped })
     )
   }
 
@@ -575,25 +596,48 @@ export default function LibraryPage() {
     setRenameBookName('')
   }
 
-  const deleteBook = async (bookId: string, bookTitle: string) => {
-    const songCount = allSongs?.filter(s => s.bookId === bookId).length ?? 0
-    const msg = songCount > 0
-      ? `Delete book "${bookTitle}"? Its ${songCount} song${songCount !== 1 ? 's' : ''} will become unassigned.`
-      : `Delete book "${bookTitle}"?`
-    if (!confirm(msg)) return
-    // Reassign songs to no book (we can't leave dangling bookIds)
-    if (songCount > 0) {
-      const songs = allSongs?.filter(s => s.bookId === bookId) ?? []
-      const defaultBookId = personalBooks.find(b => b.id !== bookId)?.id
+  const deleteBook = async (book: Book) => {
+    const hasSongs = allSongs?.some(s => s.bookId === book.id) ?? false
+    if (hasSongs) {
+      setDeletingBook(book)  // DeleteBookDialog asks whether to delete the songs too
+      return
+    }
+    if (!confirm(t('library.deleteBookConfirm', { book: book.title }))) return
+    await removeBook(book.id)
+  }
+
+  const deleteBookWithSongs = async (book: Book, deleteBookSongs: boolean) => {
+    setDeletingBook(null)
+    const songs = allSongs?.filter(s => s.bookId === book.id) ?? []
+    if (deleteBookSongs) {
+      await deleteSongs(songs)
+    } else if (user) {
+      // Keep the songs: move them to another personal book (we can't leave dangling bookIds)
+      const targetBookId = personalBooks.find(b => b.id !== book.id)?.id
+        ?? await createFallbackBook(user.id, user.displayName)
       for (const song of songs) {
-        if (defaultBookId) {
-          await db.songs.update(song.id, { bookId: defaultBookId, updatedAt: Date.now() })
-          await markPending('song', song.id)
-        }
+        await db.songs.update(song.id, { bookId: targetBookId, updatedAt: Date.now() })
+        await markPending('song', song.id)
       }
     }
+    await removeBook(book.id)
+    showBulkToast(deleteBookSongs
+      ? t('library.bookDeletedWithSongs', { book: book.title, count: songs.length })
+      : t('library.bookDeleted', { book: book.title }))
+  }
+
+  const removeBook = async (bookId: string) => {
+    const book = books?.find(b => b.id === bookId)
+    if (user) {
+      // Tombstone so the next sync deletes the Firestore copy instead of
+      // downloading it again (and propagates the deletion to other devices).
+      const paths = [`users/${user.id}/books/${bookId}`]
+      if (book?.sharedTeamId) paths.push(`teams/${book.sharedTeamId}/books/${bookId}`)
+      await markDeleted('book', bookId, paths)
+    } else {
+      await db.syncStates.delete(`book:${bookId}`)
+    }
     await db.books.delete(bookId)
-    await db.syncStates.delete(`book:${bookId}`)
     if (activeBookId === bookId) handleNavClick('all')
   }
 
@@ -638,7 +682,7 @@ export default function LibraryPage() {
             <span className="text-[11px] text-ink-faint uppercase tracking-wider flex-1">{t('library.books')}</span>
             <button
               onClick={openNewBook}
-              title="New book"
+              title={t('library.newBook')}
               className="text-ink-faint hover:text-ink-muted transition-colors p-0.5"
             >
               <Plus size={13} />
@@ -668,10 +712,19 @@ export default function LibraryPage() {
                 count={allSongs?.filter(s => s.bookId === book.id).length}
                 onClick={() => handleNavClick(book.id)}
                 onRename={() => startRenameBook(book)}
-                onDelete={() => deleteBook(book.id, book.title)}
+                onDelete={() => deleteBook(book)}
               />
             )
           ))}
+          {unassignedSongs.length > 0 && (
+            <NavItem
+              label={t('library.unassigned')}
+              icon={<BookOpen size={15} />}
+              active={activeBookId === 'unassigned' && !activeTeamId}
+              onClick={() => handleNavClick('unassigned')}
+              count={unassignedSongs.length}
+            />
+          )}
           {showNewBook && (
             <div className="px-2 pb-1">
               <input
@@ -683,7 +736,7 @@ export default function LibraryPage() {
                   if (e.key === 'Escape') { setShowNewBook(false); setNewBookName('') }
                 }}
                 onBlur={() => { if (!newBookName.trim()) { setShowNewBook(false) } }}
-                placeholder="Book name…"
+                placeholder={t('library.bookNamePlaceholder')}
                 className="w-full bg-surface-2 border border-chord/40 rounded-md px-2 py-1 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-chord/60"
               />
             </div>
@@ -712,7 +765,7 @@ export default function LibraryPage() {
 
         {myTeams.length > 0 && (
           <>
-            <div className="px-2 pt-3 pb-1 text-[11px] text-ink-faint uppercase tracking-wider">Teams</div>
+            <div className="px-2 pt-3 pb-1 text-[11px] text-ink-faint uppercase tracking-wider">{t('setlist.teams')}</div>
             {myTeams.map(team => {
               const teamSongCount = allSongs?.filter(s => bookTeamMap[s.bookId] === team.id).length ?? 0
               return (
@@ -724,7 +777,7 @@ export default function LibraryPage() {
 
         {allTags.length > 0 && (
           <>
-            <div className="px-2 pt-3 pb-1 text-[11px] text-ink-faint uppercase tracking-wider">Tags</div>
+            <div className="px-2 pt-3 pb-1 text-[11px] text-ink-faint uppercase tracking-wider">{t('song.tags')}</div>
             {allTags.map(tag => (
               <NavItem key={tag} label={tag} icon={<Tag size={14} />} active={activeTag === tag} onClick={() => handleTagClick(tag)} count={allSongs?.filter(s => s.tags.some(t => t.toLowerCase() === tag)).length} />
             ))}
@@ -733,7 +786,7 @@ export default function LibraryPage() {
 
         {allKeys.length > 0 && (
           <>
-            <div className="px-2 pt-3 pb-1 text-[11px] text-ink-faint uppercase tracking-wider">Key</div>
+            <div className="px-2 pt-3 pb-1 text-[11px] text-ink-faint uppercase tracking-wider">{t('song.key')}</div>
             {allKeys.map(key => (
               <NavItem
                 key={key}
@@ -772,6 +825,13 @@ export default function LibraryPage() {
                 onClick={() => handleNavClick(book.id)}
               />
             ))}
+            {unassignedSongs.length > 0 && (
+              <MobileChip
+                label={t('library.unassigned')}
+                active={activeBookId === 'unassigned' && !activeTeamId}
+                onClick={() => handleNavClick('unassigned')}
+              />
+            )}
             {myTeams.map(team => (
               <MobileChip
                 key={team.id}
@@ -805,11 +865,11 @@ export default function LibraryPage() {
           {selectMode ? (
             <>
               <span className="text-sm font-medium flex-1">
-                {selectedIds.size > 0 ? `${selectedIds.size} selected` : 'Tap songs to select'}
+                {selectedIds.size > 0 ? t('setlist.selectedCount', { count: selectedIds.size }) : t('library.tapToSelect')}
               </span>
               {selectedIds.size < sortedSongs.length && (
                 <button onClick={selectAll} className="text-xs text-chord hover:text-chord/80 shrink-0">
-                  Select all
+                  {t('setlist.selectAll')}
                 </button>
               )}
               {selectedIds.size > 0 && (
@@ -821,13 +881,13 @@ export default function LibraryPage() {
                       className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs text-ink-muted hover:bg-surface-2 hover:text-ink transition-colors border border-surface-3"
                     >
                       <Tag size={14} />
-                      Tag
+                      {t('library.tag')}
                     </button>
                     {showTagMenu && (
                       <>
                         <div className="fixed inset-0 z-10" onClick={() => setShowTagMenu(false)} />
                         <div className="absolute left-0 top-full mt-1 z-20 bg-surface-2 border border-surface-3 rounded-xl shadow-xl p-3 min-w-[200px] space-y-2">
-                          <div className="text-[11px] text-ink-faint uppercase tracking-wider">Add tag to {selectedIds.size} song{selectedIds.size !== 1 ? 's' : ''}</div>
+                          <div className="text-[11px] text-ink-faint uppercase tracking-wider">{t('library.addTagTo', { count: selectedIds.size })}</div>
                           <div className="flex gap-1.5">
                             <input
                               autoFocus
@@ -837,7 +897,7 @@ export default function LibraryPage() {
                                 if (e.key === 'Enter') bulkAddTag(bulkTagInput)
                                 if (e.key === 'Escape') setShowTagMenu(false)
                               }}
-                              placeholder="New tag…"
+                              placeholder={t('library.newTagPlaceholder')}
                               className="flex-1 bg-surface-3 rounded px-2 py-1 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-chord/50"
                             />
                             <button
@@ -845,12 +905,12 @@ export default function LibraryPage() {
                               disabled={!bulkTagInput.trim()}
                               className="px-2 py-1 rounded bg-chord/15 text-chord text-xs disabled:opacity-40 hover:bg-chord/25 transition-colors"
                             >
-                              Add
+                              {t('library.add')}
                             </button>
                           </div>
                           {allTags.length > 0 && (
                             <>
-                              <div className="text-[11px] text-ink-faint">Existing tags</div>
+                              <div className="text-[11px] text-ink-faint">{t('library.existingTags')}</div>
                               <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
                                 {allTags.map(tag => (
                                   <button
@@ -872,10 +932,10 @@ export default function LibraryPage() {
                   <button
                     onClick={bulkDelete}
                     className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs text-red-400 hover:bg-red-400/10 transition-colors shrink-0"
-                    title="Delete selected songs"
+                    title={t('library.deleteSelected')}
                   >
                     <Trash2 size={14} />
-                    Delete
+                    {t('common.delete')}
                   </button>
                   {/* Organize (copy/move) */}
                   {showOrganizeButton && (
@@ -885,7 +945,7 @@ export default function LibraryPage() {
                         className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs text-ink-muted hover:bg-surface-2 hover:text-ink transition-colors border border-surface-3"
                       >
                         <FolderInput size={14} />
-                        Organize
+                        {t('setlist.organize')}
                       </button>
                       {showOrganizeMenu && (
                         <>
@@ -893,7 +953,7 @@ export default function LibraryPage() {
                           <div className="absolute right-0 top-full mt-1 z-20 bg-surface-2 border border-surface-3 rounded-xl shadow-xl py-1 min-w-[200px]">
                             {organizeTargets.length > 0 ? (
                               <>
-                                <div className="px-3 py-1 text-[11px] text-ink-faint uppercase tracking-wider">Copy to</div>
+                                <div className="px-3 py-1 text-[11px] text-ink-faint uppercase tracking-wider">{t('setlist.copyTo')}</div>
                                 {organizeTargets.map(target => (
                                   <button
                                     key={`copy-${target.id}`}
@@ -905,7 +965,7 @@ export default function LibraryPage() {
                                   </button>
                                 ))}
                                 <hr className="border-surface-3 my-1" />
-                                <div className="px-3 py-1 text-[11px] text-ink-faint uppercase tracking-wider">Move to</div>
+                                <div className="px-3 py-1 text-[11px] text-ink-faint uppercase tracking-wider">{t('setlist.moveTo')}</div>
                                 {organizeTargets.map(target => (
                                   <button
                                     key={`move-${target.id}`}
@@ -918,7 +978,7 @@ export default function LibraryPage() {
                                 ))}
                               </>
                             ) : (
-                              <p className="px-3 py-2 text-xs text-ink-faint">No other books or teams available</p>
+                              <p className="px-3 py-2 text-xs text-ink-faint">{t('library.noOrganizeTargets')}</p>
                             )}
                             {/* CT-specific bulk ops — only when viewing a CT book */}
                             {activeBookIsCT && ctConfigured && (
@@ -931,7 +991,7 @@ export default function LibraryPage() {
                                   className="flex items-center gap-2 w-full text-left px-3 py-1.5 text-xs text-ink hover:bg-surface-3"
                                 >
                                   <FolderInput size={11} />
-                                  Set category…
+                                  {t('library.ctSetCategory')}
                                   <ChevronRight size={11} className={`ml-auto transition-transform ${showCtCategoryMenu ? 'rotate-90' : ''}`} />
                                 </button>
                                 {showCtCategoryMenu && ctCategories.length > 0 && (
@@ -953,7 +1013,7 @@ export default function LibraryPage() {
                                   className="flex items-center gap-2 w-full text-left px-3 py-1.5 text-xs text-ink hover:bg-surface-3"
                                 >
                                   <Hash size={11} />
-                                  Push CCLI to ChurchTools
+                                  {t('library.ctPushCcli')}
                                 </button>
                                 {/* Fill from local songs */}
                                 <button
@@ -961,7 +1021,7 @@ export default function LibraryPage() {
                                   className="flex items-center gap-2 w-full text-left px-3 py-1.5 text-xs text-ink hover:bg-surface-3"
                                 >
                                   <RefreshCw size={11} />
-                                  Fill from local songs
+                                  {t('library.ctFillFromLocal')}
                                 </button>
                               </>
                             )}
@@ -979,7 +1039,7 @@ export default function LibraryPage() {
                                   className="flex items-center gap-2 w-full text-left px-3 py-1.5 text-xs text-chord hover:bg-surface-3"
                                 >
                                   <Upload size={11} />
-                                  Upload to ChurchTools
+                                  {t('library.ctUpload')}
                                 </button>
                               </>
                             )}
@@ -990,20 +1050,16 @@ export default function LibraryPage() {
                   )}
                 </>
               )}
-              <Button variant="ghost" size="sm" onClick={toggleSelectMode}>Cancel</Button>
+              <Button variant="ghost" size="sm" onClick={toggleSelectMode}>{t('common.cancel')}</Button>
             </>
           ) : (
             <>
-              <div className="relative flex-1 min-w-[120px]">
-                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={e => setQuery(e.target.value)}
-                  placeholder={t('library.searchPlaceholder')}
-                  className="w-full bg-surface-2 rounded-lg pl-9 pr-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-1 focus:ring-chord/50"
-                />
-              </div>
+              <SearchInput
+                className="flex-1 min-w-[120px]"
+                value={query}
+                onChange={setQuery}
+                placeholder={t('library.searchPlaceholder')}
+              />
 
               <select
                 value={sortBy}
@@ -1011,7 +1067,7 @@ export default function LibraryPage() {
                 className="bg-surface-2 text-xs text-ink-muted rounded-lg px-2 py-2 border border-surface-3 focus:outline-none focus:ring-1 focus:ring-chord/50 cursor-pointer"
               >
                 {(Object.keys(SORT_LABELS) as SortKey[]).map(k => (
-                  <option key={k} value={k}>{SORT_LABELS[k]}</option>
+                  <option key={k} value={k}>{t(SORT_LABELS[k])}</option>
                 ))}
               </select>
 
@@ -1020,7 +1076,7 @@ export default function LibraryPage() {
                 <button
                   onClick={toggleSelectMode}
                   className="p-1.5 text-ink-muted hover:text-ink rounded hover:bg-surface-2"
-                  title="Select songs"
+                  title={t('library.selectSongs')}
                 >
                   <CheckSquare size={16} />
                 </button>
@@ -1029,7 +1085,7 @@ export default function LibraryPage() {
               {activeBookIsCT ? (
                 <Button variant="ghost" size="sm" onClick={syncCtBook} disabled={ctSyncing}>
                   <RefreshCw size={14} className={ctSyncing ? 'animate-spin' : ''} />
-                  {ctSyncing ? 'Syncing…' : 'Sync CT'}
+                  {ctSyncing ? t('library.ctSyncing') : t('library.ctSync')}
                 </Button>
               ) : !isActiveReadOnly && (
                 <Button variant="primary" size="sm" onClick={createSong}>
@@ -1057,13 +1113,13 @@ export default function LibraryPage() {
               <Music size={32} className="text-ink-faint mb-2" />
               {activeTeamId && !isActiveReadOnly ? (
                 <>
-                  <p>No team songs yet.</p>
-                  <p className="text-xs text-ink-faint">Add a new song, or use select mode to copy songs here.</p>
+                  <p>{t('library.noTeamSongs')}</p>
+                  <p className="text-xs text-ink-faint">{t('library.noTeamSongsHint')}</p>
                 </>
               ) : activeTeamId && isActiveReadOnly ? (
                 <>
-                  <p>No team songs yet.</p>
-                  <p className="text-xs text-ink-faint">Team owners and contributors can add songs.</p>
+                  <p>{t('library.noTeamSongs')}</p>
+                  <p className="text-xs text-ink-faint">{t('library.noTeamSongsReaderHint')}</p>
                 </>
               ) : (
                 <>
@@ -1119,6 +1175,17 @@ export default function LibraryPage() {
       />
     )}
 
+    {deletingBook && (
+      <DeleteBookDialog
+        book={deletingBook}
+        songCount={allSongs?.filter(s => s.bookId === deletingBook.id).length ?? 0}
+        moveToTitle={personalBooks.find(b => b.id !== deletingBook.id)?.title}
+        onDeleteSongs={() => deleteBookWithSongs(deletingBook, true)}
+        onKeepSongs={() => deleteBookWithSongs(deletingBook, false)}
+        onClose={() => setDeletingBook(null)}
+      />
+    )}
+
     {syncDialogSong && (
       <SyncCopiesDialog
         song={syncDialogSong}
@@ -1148,6 +1215,7 @@ function SongRow({
   selected?: boolean
   onToggleSelect?: () => void
 }) {
+  const { t } = useTranslation()
   return (
     <li
       className={`flex items-center gap-3 px-4 py-3 border-b border-surface-3/50 cursor-pointer group transition-colors
@@ -1164,9 +1232,9 @@ function SongRow({
       <div className="flex-1 min-w-0">
         <div className="font-medium text-sm truncate">{song.title}</div>
         <div className="text-xs text-ink-muted truncate">{song.artist || '—'}</div>
-        {showMeta && book && (
+        {showMeta && (
           <div className="text-xs text-amber-600 truncate">
-            {book.title} · {new Date(song.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
+            {book?.title ?? (song.ctSongId != null ? 'ChurchTools' : t('library.unknownBook'))} · {new Date(song.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
           </div>
         )}
       </div>
@@ -1184,8 +1252,12 @@ function SongRow({
           <LinkStatusBadge
             status={linkStatus}
             bookNames={(song.linkedSongIds ?? [])
-              .flatMap(id => songMap?.get(id) ? [bookMap?.[songMap.get(id)!.bookId]?.title ?? ''] : [])
-              .filter(Boolean)}
+              .flatMap(id => {
+                const linked = songMap?.get(id)
+                if (!linked) return []
+                const name = bookMap?.[linked.bookId]?.title ?? (linked.ctSongId != null ? 'ChurchTools' : t('library.unknownBook'))
+                return [name]
+              })}
             onClick={onSyncClick}
             size="sm"
           />
@@ -1194,7 +1266,7 @@ function SongRow({
           <button
             className="text-ink-faint hover:text-ink opacity-0 group-hover:opacity-100 p-1"
             onClick={e => { e.stopPropagation(); navigate(`/editor/${song.id}`) }}
-            title="Edit"
+            title={t('common.edit')}
           >
             <ChevronRight size={16} />
           </button>
@@ -1247,6 +1319,7 @@ function BookNavItem({ book, active, count, onClick, onRename, onDelete }: {
   onRename: () => void
   onDelete: () => void
 }) {
+  const { t } = useTranslation()
   const [hovered, setHovered] = useState(false)
   return (
     <div
@@ -1268,7 +1341,7 @@ function BookNavItem({ book, active, count, onClick, onRename, onDelete }: {
               role="button"
               onClick={e => { e.stopPropagation(); onRename() }}
               className="p-0.5 rounded hover:text-ink-muted text-ink-faint"
-              title="Rename book"
+              title={t('library.renameBook')}
             >
               <Pencil size={11} />
             </span>
@@ -1276,7 +1349,7 @@ function BookNavItem({ book, active, count, onClick, onRename, onDelete }: {
               role="button"
               onClick={e => { e.stopPropagation(); onDelete() }}
               className="p-0.5 rounded hover:text-red-400 text-ink-faint"
-              title="Delete book"
+              title={t('library.deleteBook')}
             >
               <Trash2 size={11} />
             </span>
@@ -1295,6 +1368,7 @@ function CtBookNavItem({ book, active, count, onClick, onSync, syncing }: {
   onSync: () => void
   syncing: boolean
 }) {
+  const { t } = useTranslation()
   return (
     <div className="relative group/ct">
       <button
@@ -1311,7 +1385,7 @@ function CtBookNavItem({ book, active, count, onClick, onSync, syncing }: {
           role="button"
           onClick={e => { e.stopPropagation(); onSync() }}
           className={`hidden group-hover/ct:inline-flex p-0.5 rounded transition-colors ${syncing ? 'text-chord' : 'text-ink-faint hover:text-ink-muted'}`}
-          title="Sync from ChurchTools"
+          title={t('library.ctSyncBook')}
         >
           <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
         </span>
@@ -1320,12 +1394,69 @@ function CtBookNavItem({ book, active, count, onClick, onSync, syncing }: {
   )
 }
 
+function DeleteBookDialog({ book, songCount, moveToTitle, onDeleteSongs, onKeepSongs, onClose }: {
+  book: Book
+  songCount: number
+  moveToTitle?: string
+  onDeleteSongs: () => void
+  onKeepSongs: () => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const songs = t('setlist.songCount', { count: songCount })
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-label={t('library.deleteBookLabel', { book: book.title })}
+        className="bg-surface-1 border border-surface-3 rounded-2xl w-full max-w-sm shadow-2xl"
+        onClick={e => e.stopPropagation()}
+        onKeyDown={e => { if (e.key === 'Escape') onClose() }}
+      >
+        <div className="flex items-center gap-3 px-5 py-4 border-b border-surface-3">
+          <Trash2 size={16} className="text-red-400 shrink-0" />
+          <span className="font-semibold text-sm flex-1 truncate">{t('library.deleteBookConfirm', { book: book.title })}</span>
+          <button onClick={onClose} className="text-ink-muted hover:text-ink p-1 rounded">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="px-5 py-4 space-y-4">
+          <p className="text-sm text-ink-muted">
+            {t('library.bookContains', { songs })}
+          </p>
+          <div className="flex flex-col gap-2">
+            <Button variant="danger" onClick={onDeleteSongs}>
+              {t('library.deleteBookAndSongs', { songs })}
+            </Button>
+            <Button variant="secondary" onClick={onKeepSongs} autoFocus>
+              {moveToTitle ? t('library.keepSongsMoveTo', { book: moveToTitle }) : t('library.keepSongsNewBook')}
+            </Button>
+            <Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+async function createFallbackBook(ownerId: string, displayName: string): Promise<string> {
+  const id = generateId()
+  await db.books.add({
+    id, title: i18n.t('library.personalBookName', { name: displayName }),
+    author: displayName, ownerId,
+    readOnly: false, shareable: true,
+    createdAt: Date.now(), updatedAt: Date.now(),
+  })
+  await markPending('book', id)
+  return id
+}
+
 async function ensureDefaultBook(ownerId: string, displayName: string): Promise<string> {
   const existing = await db.books.limit(1).toArray()
   if (existing[0]) return existing[0].id
   const id = generateId()
   await db.books.add({
-    id, title: `${displayName}'s Songs`,
+    id, title: i18n.t('library.personalBookName', { name: displayName }),
     author: displayName, ownerId,
     readOnly: false, shareable: true,
     createdAt: Date.now(), updatedAt: Date.now(),

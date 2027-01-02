@@ -1,6 +1,24 @@
 import ChordSheetJS, { Chord } from 'chordsheetjs'
+import DOMPurify from 'dompurify'
 
 const { ChordProParser, HtmlDivFormatter, TextFormatter } = ChordSheetJS
+
+// ─── HTML sanitization ───────────────────────────────────────────────────────
+// chordsheetjs's HtmlDivFormatter does NOT escape song text: a title, lyric,
+// chord, comment or section label containing markup is emitted as raw HTML.
+// Song content is untrusted (share links, team songs, imports), and the output
+// is injected with dangerouslySetInnerHTML — so every render is passed through
+// an allow-list sanitizer limited to the structure chordsheetjs produces.
+const SANITIZE_CONFIG = {
+  ALLOWED_TAGS: ['div', 'span', 'h1', 'h2', 'h3', 'h4', 'table', 'tbody', 'tr', 'td', 'br'],
+  ALLOWED_ATTR: ['class'],
+}
+
+export function sanitizeSongHtml(html: string): string {
+  // Fail closed: without a DOM, DOMPurify would return its input unchanged.
+  if (!DOMPurify.isSupported) throw new Error('HTML sanitizer unavailable')
+  return DOMPurify.sanitize(html, SANITIZE_CONFIG)
+}
 
 // ─── Preprocess chords.wiki extensions before standard parse ─────────────────
 // {sop: Name} / {start_of_part: Name} → {start_of_verse: Name}
@@ -21,6 +39,14 @@ export function preprocessChordPro(content: string): string {
     if (/\{(?:end_of_tab|eot|end_of_grid|eog)\b/i.test(line)) { inLiteral = false; return line }
     if (inLiteral) return line
     if (line.trimStart().startsWith('{')) return line
+    // A chord immediately followed by 2+ spaces (e.g. "[F]   Ich") signals a
+    // deliberate pause before the lyric starts. chordsheetjs drops ANY plain
+    // whitespace directly after a chord bracket entirely (the column ends up
+    // with empty lyrics and the gap vanishes), so swap it for a single
+    // non-breaking space first — chordsheetjs's word-boundary splitter doesn't
+    // treat U+00A0 as a break point, so it survives as visible spacing before
+    // the word instead of being eaten.
+    line = line.replace(/(\])  +(?=\S)/g, '$1 ')
     return line.replace(/  +/g, ' ')
   })
   content = normalizedLines.join('\n')
@@ -80,13 +106,11 @@ export function renderToHtml(content: string, transposeOffset = 0): string {
   let song = parseChordPro(content)
 
   if (transposeOffset !== 0) {
-    const originalKey = content.match(/\{key\s*:\s*([^}]+)\}/i)?.[1]?.trim() ?? ''
-    const modifier = originalKey ? targetAccidental(originalKey, transposeOffset) : null
-    song = song.transpose(transposeOffset)
-    // Always run mapItems to:
-    // (a) apply flat/sharp preference when a key is present
-    // (b) fix optional chords like (Gm) that song.transpose() skips because
-    //     Chord.parse('(Gm)') returns null — we strip/restore the parens manually
+    const originalKey = spellingKey(content)
+    // Transpose every chord via transposeChordName (key-aware normalize — see
+    // its definition for why chordsheetjs's own Chord.useModifier() is not used
+    // directly). mapItems also fixes optional chords like (Gm) that
+    // song.transpose() used to skip because Chord.parse('(Gm)') returns null.
     song = song.mapItems((item) => {
       const pair = item as { chords?: string; set?: (o: Record<string, unknown>) => unknown }
       if (pair.chords && pair.set) {
@@ -95,14 +119,8 @@ export function renderToHtml(content: string, transposeOffset = 0): string {
         const name = isOptional ? c.slice(1, -1) : c
         const chord = Chord.parse(name)
         if (!chord) return item
-        if (isOptional) {
-          // song.transpose() skipped this chord — transpose it now via semitone lookup
-          const transposed = transposeChordName(name, transposeOffset, originalKey)
-          return pair.set({ chords: `(${transposed})` }) as typeof item
-        }
-        if (modifier) {
-          return pair.set({ chords: chord.useModifier(modifier).toString() }) as typeof item
-        }
+        const transposed = transposeChordName(name, transposeOffset, originalKey)
+        return pair.set({ chords: isOptional ? `(${transposed})` : transposed }) as typeof item
       }
       return item
     })
@@ -116,7 +134,7 @@ export function renderToHtml(content: string, transposeOffset = 0): string {
   song = song.setCapo(null)
 
   const formatter = new HtmlDivFormatter({ normalizeChords: false })
-  return formatter.format(song)
+  return sanitizeSongHtml(formatter.format(song))
 }
 
 // ─── Render to plain text ─────────────────────────────────────────────────────
@@ -124,7 +142,21 @@ export function renderToHtml(content: string, transposeOffset = 0): string {
 export function renderToText(content: string, transposeOffset = 0): string {
   let song = parseChordPro(content)
   if (transposeOffset !== 0) {
-    song = song.transpose(transposeOffset)
+    const originalKey = spellingKey(content)
+    // Same transposeChordName-based transpose as renderToHtml.
+    song = song.mapItems((item) => {
+      const pair = item as { chords?: string; set?: (o: Record<string, unknown>) => unknown }
+      if (pair.chords && pair.set) {
+        const c = pair.chords as string
+        const isOptional = c.startsWith('(') && c.endsWith(')')
+        const name = isOptional ? c.slice(1, -1) : c
+        const chord = Chord.parse(name)
+        if (!chord) return item
+        const transposed = transposeChordName(name, transposeOffset, originalKey)
+        return pair.set({ chords: isOptional ? `(${transposed})` : transposed }) as typeof item
+      }
+      return item
+    })
   }
   song = song.setCapo(null)
   return new TextFormatter({ normalizeChords: false }).format(song)
@@ -143,6 +175,7 @@ export interface ChordProMeta {
   ccli?: string
   copyright?: string
   url?: string
+  kemperRig?: string   // {x_kemper_rig: 17 | 6.2} — raw value, parsed by src/midi/kemper.ts
 }
 
 export function extractMeta(content: string): ChordProMeta {
@@ -161,6 +194,7 @@ export function extractMeta(content: string): ChordProMeta {
   meta.ccli      = match('ccli')
   meta.copyright = match('copyright')
   meta.url       = match('url')
+  meta.kemperRig = match('x_kemper_rig')
 
   const tempo = match('tempo')
   if (tempo) meta.tempo = parseInt(tempo, 10)
@@ -169,6 +203,19 @@ export function extractMeta(content: string): ChordProMeta {
   if (capo) meta.capo = parseInt(capo, 10)
 
   return meta
+}
+
+/** Replace or insert a ChordPro directive in the content string; an empty value removes it. */
+export function setDirective(content: string, directive: string, value: string): string {
+  const re = new RegExp(`\\{${directive}\\s*:[^}]*\\}`, 'gi')
+  if (re.test(content)) {
+    if (value.trim()) return content.replace(re, `{${directive}: ${value}}`)
+    // Removing: drop the whole line when the directive stands alone on it
+    const ownLine = new RegExp(`^[ \\t]*\\{${directive}\\s*:[^}]*\\}[ \\t]*(\\r?\\n|$)`, 'gim')
+    return content.replace(ownLine, '').replace(re, '')
+  }
+  if (!value.trim()) return content
+  return `{${directive}: ${value}}\n${content}`
 }
 
 // ─── Expand repeat sections for performance mode ─────────────────────────────
@@ -265,9 +312,12 @@ export function expandRepeatSections(content: string): string {
 
 // ─── ChordPro lint: per-line brace / bracket mismatch detection ──────────────
 
+/** What is wrong with a line; the UI shows it via the i18n key `lint.<code>`. */
+export type ChordProLintCode = 'unclosedBrace' | 'unexpectedBrace' | 'unclosedBracket' | 'unexpectedBracket'
+
 export interface ChordProError {
   line: number
-  message: string
+  code: ChordProLintCode
   text: string
 }
 
@@ -280,15 +330,15 @@ export function lintChordPro(content: string): ChordProError[] {
     const opens  = (text.match(/\{/g) ?? []).length
     const closes = (text.match(/\}/g) ?? []).length
     if (opens > closes)
-      errors.push({ line: lineNum, message: 'Unclosed directive brace — add a closing }', text })
+      errors.push({ line: lineNum, code: 'unclosedBrace', text })
     else if (closes > opens)
-      errors.push({ line: lineNum, message: 'Unexpected } — no matching {', text })
+      errors.push({ line: lineNum, code: 'unexpectedBrace', text })
     const openBr  = (text.match(/\[/g) ?? []).length
     const closeBr = (text.match(/\]/g) ?? []).length
     if (openBr > closeBr)
-      errors.push({ line: lineNum, message: 'Unclosed chord bracket — add a closing ]', text })
+      errors.push({ line: lineNum, code: 'unclosedBracket', text })
     else if (closeBr > openBr)
-      errors.push({ line: lineNum, message: 'Unexpected ] — no matching [', text })
+      errors.push({ line: lineNum, code: 'unexpectedBracket', text })
   }
   return errors
 }
@@ -320,10 +370,9 @@ export function buildSearchText(
 
 // ─── Standard chord names (for validation hints) ─────────────────────────────
 
-// Includes the rare theoretical naturals (Cb, Fb, E#, B#) that show up when
-// transposing into keys with extreme flat/sharp signatures — e.g. transposing
-// a G major song down a half-step to Gb major respells the IV chord "Cmaj7"
-// as "Cbmaj7" (Gb major's key signature uses Cb, not B).
+// Includes the rare theoretical naturals (Cb, Fb, E#, B#) so songs whose
+// authors wrote them still render as chords. Transposition never produces
+// them (see transposeChordName).
 const ROOTS = ['C', 'C#', 'Db', 'D', 'D#', 'Eb', 'E', 'E#', 'F', 'F#', 'Gb', 'G', 'G#', 'Ab', 'A', 'A#', 'Bb', 'B', 'B#', 'Cb', 'Fb']
 const QUALITIES = [
   '', 'm', 'maj7', 'm7', '7', 'sus', 'sus2', 'sus4', 'dim', 'aug',
@@ -367,37 +416,54 @@ export function isValidKey(key: string): boolean {
   return VALID_KEY_RE.test(key.trim())
 }
 
-// ─── Enharmonic preference by target key ─────────────────────────────────────
-// Determines whether the target key uses sharps or flats, so transposed chords
-// are spelled correctly (e.g. C#m in D, not Dbm).
+// ─── Enharmonic spelling for transposition ───────────────────────────────────
+// Transposed keys and chords are spelled here rather than by chordsheetjs.
+// Its Key.transpose() lands on theoretical keys (Eb +1 → "Fb", F# -1 → "E#",
+// C +3 → "D#") and its key-aware normalize() relies on a small, incomplete
+// enharmonics table — e.g. in a song in A, transposing down 3 semitones spelled
+// the G chord (now E) as "Fb", and Am in a song in G became "Gbm" instead of
+// "F#m". Chord charts never use those names.
+//
+// Rules: the target key always gets its common spelling (Db, Eb, Ab, Bb, C#m,
+// G#m, …; the tritone key follows the transpose direction: F#/D#m up, Gb/Ebm
+// down). Each transposed root and bass note is spelled by its scale degree in
+// that key, and the theoretical names Cb, Fb, E#, B# become B, E, F, C.
 
-const NOTE_SEMITONE: Record<string, number> = {
-  'B#': 0, C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3,
-  E: 4, 'E#': 5, Fb: 4, F: 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8,
-  Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11, Cb: 11,
-}
-
+const NATURAL_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }
+const LETTERS = 'CDEFGAB'
 const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 const FLAT_NAMES  = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
 
-function transposeNoteName(note: string, semitones: number, useFlats: boolean): string {
-  const base = NOTE_SEMITONE[note]
-  if (base === undefined) return note
-  const target = ((base + semitones) % 12 + 12) % 12
-  return useFlats ? FLAT_NAMES[target] : SHARP_NAMES[target]
-}
-// Tonic semitones that prefer flats, by major/minor key
-const FLAT_MAJOR = new Set([5, 10, 3, 8, 1, 6, 11])  // F Bb Eb Ab Db Gb Cb
-const FLAT_MINOR = new Set([2, 7, 0, 5, 10, 3, 8])    // Dm Gm Cm Fm Bbm Ebm Abm
+// Common key spelling per pitch class (C = 0); null = tritone, spelled by direction
+const MAJOR_KEY_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', null, 'G', 'Ab', 'A', 'Bb', 'B']
+const MINOR_KEY_NAMES = ['C', 'C#', 'D', null, 'E', 'F', 'F#', 'G', 'G#', 'A', 'Bb', 'B']
 
-function targetAccidental(originalKey: string, delta: number): '#' | 'b' {
-  const rootMatch = originalKey.match(/^([A-G][b#]?)/)
-  if (!rootMatch) return '#'
-  const semitone = NOTE_SEMITONE[rootMatch[1]]
-  if (semitone === undefined) return '#'
-  const target = ((semitone + delta) % 12 + 12) % 12
-  const isMinor = /^[A-G][b#]?m(?!aj)/.test(originalKey)
-  return (isMinor ? FLAT_MINOR : FLAT_MAJOR).has(target) ? 'b' : '#'
+// Letter steps above the tonic for each semitone interval: the diatonic degrees
+// plus the usual chromatic chords — in major #1 (C#dim passing chord in C), b3,
+// #4 (D/F#), b6, b7; in minor b2, #3 (A/C# in Am), #4, #6 (D/F#), #7 (E/G#).
+const MAJOR_STEPS = [0, 0, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6]
+const MINOR_STEPS = [0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6]
+
+const PRACTICAL_NAMES: Record<string, string> = { Cb: 'B', Fb: 'E', 'E#': 'F', 'B#': 'C' }
+
+const KEY_RE = /^([A-G][b#]?)(m(?:aj)?)?\s*$/
+const NOTE = '[A-G][b#]?'
+
+function pitchClass(note: string): number {
+  const offset = note.slice(1) === '#' ? 1 : note.slice(1) === 'b' ? -1 : 0
+  return (NATURAL_PC[note[0]] + offset + 12) % 12
+}
+
+/** Spell pitch class `pc` as a scale degree of the key `tonic` (major or minor). */
+function spellInKey(pc: number, tonic: string, minor: boolean): string {
+  const interval = (pc - pitchClass(tonic) + 12) % 12
+  const steps = (minor ? MINOR_STEPS : MAJOR_STEPS)[interval]
+  const letter = LETTERS[(LETTERS.indexOf(tonic[0]) + steps) % 7]
+  const offset = (pc - NATURAL_PC[letter] + 18) % 12 - 6   // -6..5
+  // A double accidental (e.g. C## as the leading tone of D#m) → nearest plain name
+  if (Math.abs(offset) > 1) return offset > 0 ? SHARP_NAMES[pc] : FLAT_NAMES[pc]
+  const name = letter + (offset === 1 ? '#' : offset === -1 ? 'b' : '')
+  return PRACTICAL_NAMES[name] ?? name
 }
 
 // ─── Transpose a key name by N semitones ──────────────────────────────────────
@@ -406,21 +472,21 @@ function targetAccidental(originalKey: string, delta: number): '#' | 'b' {
 
 export function transposeKey(key: string, semitones: number): string {
   if (!key || semitones === 0) return key
-  try {
-    const m = key.match(/^([A-G][b#]?)(m(?:aj)?)?\s*$/)
-    if (!m) return key
-    const [, root, quality = ''] = m
-    const modifier = targetAccidental(key, semitones)
-    return transposeNoteName(root, semitones, modifier === 'b') + quality
-  } catch {
-    return key
-  }
+  const m = key.trim().match(KEY_RE)
+  if (!m) return key
+  const [, root, quality = ''] = m
+  const minor = quality === 'm'
+  const pc = (pitchClass(root) + (semitones % 12) + 12) % 12
+  const tonic = (minor ? MINOR_KEY_NAMES : MAJOR_KEY_NAMES)[pc]
+    ?? (semitones > 0 ? SHARP_NAMES[pc] : FLAT_NAMES[pc])
+  return tonic + quality
 }
 
 // ─── Transpose any chord name (including quality suffixes) ───────────────────
-// Uses a semitone lookup table — bypasses chordsheetjs Chord.transpose() which
-// produces enharmonically wrong spellings for some intervals (e.g. G→-7 gives B#
-// instead of C). originalKey is used to pick the correct flat/sharp spelling.
+// originalKey (the song's declared {key}) determines the target key whose
+// scale the transposed root and bass are spelled in (see above). Without a
+// usable key, notes are spelled with sharps going up and flats going down.
+// The quality suffix is kept exactly as written.
 
 export function transposeChordName(
   chordName: string,
@@ -429,18 +495,71 @@ export function transposeChordName(
 ): string {
   if (!chordName || semitones === 0) return chordName
   try {
-    const modifier = originalKey ? targetAccidental(originalKey, semitones) : '#'
-    const useFlats = modifier === 'b'
-    // Parse: Root([A-G][b#]?) + Quality(anything) + optional /Bass([A-G][b#]?)
-    const m = chordName.match(/^([A-G][b#]?)(.*?)(?:\/([A-G][b#]?))?$/)
-    if (!m) return chordName
-    const [, root, quality, bass] = m
-    const newRoot = transposeNoteName(root, semitones, useFlats)
-    const newBass = bass ? transposeNoteName(bass, semitones, useFlats) : null
-    return newRoot + quality + (newBass ? '/' + newBass : '')
+    if (!Chord.parse(chordName)) return chordName
+    const m = chordName.match(new RegExp(`^(${NOTE})(.*?)(?:/(${NOTE}))?$`))
+    // Notation the speller doesn't handle (e.g. ♯/♭ symbols) → chordsheetjs as before
+    if (!m) return Chord.parse(chordName)!.transpose(semitones).toString()
+    const [, root, suffix, bass] = m
+    const target = transposeKey(originalKey.trim(), semitones).match(KEY_RE)
+    const spell = (note: string) => {
+      const pc = (pitchClass(note) + (semitones % 12) + 12) % 12
+      if (target) return spellInKey(pc, target[1], target[2] === 'm')
+      return semitones > 0 ? SHARP_NAMES[pc] : FLAT_NAMES[pc]
+    }
+    return spell(root) + suffix + (bass ? '/' + spell(bass) : '')
   } catch {
     return chordName
   }
+}
+
+// ─── Key used to spell transposed chords ─────────────────────────────────────
+// The {key} directive if present and valid; otherwise the key inferred from
+// the song's chords. Many songs (e.g. chords.wiki imports) carry their key only
+// in the stored transcription.key field, not in the ChordPro text — without a
+// key, transposing down spelled every note with flats (Bm −5 → "Gbm" in A).
+
+export function spellingKey(content: string): string {
+  const declared = extractMeta(content).key ?? ''
+  if (isValidKey(declared)) return declared.trim()
+  return inferKey(content)
+}
+
+// Diatonic triads (interval above tonic → minor?) — major: I ii iii IV V vi;
+// minor: i III iv v/V VI VII.
+const MAJOR_TRIADS: Record<number, boolean> = { 0: false, 2: true, 4: true, 5: false, 7: false, 9: true }
+const MINOR_TRIADS: Record<number, boolean[]> = {
+  0: [true], 3: [false], 5: [true], 7: [true, false], 8: [false], 10: [false],
+}
+
+/** Best-fitting key for the chords in `content` ('' if it has no chords). */
+export function inferKey(content: string): string {
+  const chords: { pc: number; minor: boolean }[] = []
+  for (const [, raw] of content.matchAll(/\[([^\]]+)\]/g)) {
+    const name = raw.replace(/^\((.*)\)$/, '$1').trim()
+    if (!isKnownChord(name)) continue
+    const m = name.match(/^([A-G][b#]?)(m(?!aj))?/)
+    if (m) chords.push({ pc: pitchClass(m[1]), minor: !!m[2] })
+  }
+  if (chords.length === 0) return ''
+  const first = chords[0]
+  let best = '', bestScore = -1
+  for (let tonic = 0; tonic < 12; tonic++) {
+    for (const minor of [false, true]) {
+      let score = 0
+      for (const c of chords) {
+        const iv = (c.pc - tonic + 12) % 12
+        if (minor ? MINOR_TRIADS[iv]?.includes(c.minor) : MAJOR_TRIADS[iv] === c.minor) score += 2
+      }
+      // Tie-breaks: the first chord is usually the tonic; prefer major otherwise
+      if (first.pc === tonic && first.minor === minor) score += 1
+      if (!minor) score += 0.5
+      if (score > bestScore) {
+        bestScore = score
+        best = minor ? (MINOR_KEY_NAMES[tonic] ?? SHARP_NAMES[tonic]) + 'm' : (MAJOR_KEY_NAMES[tonic] ?? 'F#')
+      }
+    }
+  }
+  return best
 }
 
 // ─── Extract first N unique chords from a song (after transposition) ─────────

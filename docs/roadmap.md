@@ -55,7 +55,7 @@
 | **Mid-word chord spacing fix (negative margin-left)** | RENDER-14 | Cancels flex gap for intra-word chord positions |
 | **`{start_of_verse}` without label preprocessed → `{start_of_verse: Verse}`** | RENDER-09 | |
 | **Chord quality modifiers extended: sus, m11, maj11, m6, m13, 7sus4/2** | RENDER-11 | |
-| **Word-group wrapping: mid-word chord columns wrapped in `display:inline-flex` to prevent line breaks** | RENDER-16 | "Kni[Am]en" stays on one line; DOM post-processing groups word-parts |
+| **Word-group wrapping: mid-word chord columns wrapped in `display:inline-flex` to prevent line breaks** | RENDER-16 | "Kni[Am]en" stays on one line; DOM post-processing groups word-parts. *Superseded by the ruby layout — see decision log 2026-11-28* |
 | **Edit button in Performance mode toolbar (pencil icon, navigates to `/editor/{id}`)** | PERF-13 | Placed between X close button and song title, same position as Viewer |
 | **Keyboard / pedal navigation does not reveal the controls overlay (`noHide=true`)** | PERF-14 | Arrow keys advance song without breaking stage flow |
 | **Adjacent-song prewarm: delay 300ms → 100ms; `setTimeout(0)` replaces `requestIdleCallback`** | PERF-15 | Warm cache before user can swipe, especially on Android under wake lock |
@@ -173,6 +173,9 @@ Focus: richer song metadata, multiple import sources, library backup/restore.
 | Edit presence banner | SYNC-06 | deferred |
 | Additional UI languages (beyond EN/DE) | — | |
 | Chord diagram rendering for `{chord:}` / `{define:}` | — | Out of scope per spec |
+| **MIDI out: Kemper rig + tempo on song change** | MIDI-01–09 | ✅ done |
+| **Notes: "Always show notes" (own column in Performance mode), notes area size, pedal keys never captured by an open note** | NOTES-09–12 | ✅ done |
+| **Setlist export menu: copy as rich text for chat (e.g. ChurchTools group chat) + CSV download** | SET-14 | ✅ done |
 
 ---
 
@@ -200,6 +203,7 @@ To be completed before onboarding any additional contributors. Full details and 
 | ~~Add Playwright tests for Performance mode setlist nav~~ | ~~medium~~ | ✅ done — `performance-navigation.spec.ts` (PERF-1–8) + `touch-ux.spec.ts` (TUX-1–8) |
 | ~~Add iPad / WebKit project to Playwright~~ | ~~medium~~ | ✅ done — `ipad` project (WebKit, 834×1194) runs all non-CDP tests |
 | Review chordsheetjs version for paragraph separation fix | low | Named sections currently merge into one `.paragraph` |
+| Major-version dependency upgrades | medium | Do on a separate branch (e.g. `chore/major-upgrades`), never directly on `develop`; one package per commit, merge only after `npm run build`, `test:unit`, `test`, `test:firebase` pass. Candidates (2026-10-02): **firebase-admin 12 → 14** in `functions/` (first — drops `node-forge`, Dependabot #107); `chordsheetjs` 9 → 18 (re-verify ruby/`<wbr>` post-processing and transpose); React 18 → 19 (+ `@types/react*`); Tailwind 3 → 4 (config format changes; keep design tokens). Skip a major if it brings no fix or feature we need. |
 | Swipe-gesture tests for WebKit/iPad | low | Playwright CDP touch injection only works on Chromium; need alternative (mouse drag or webkit-specific API) |
 
 ---
@@ -208,6 +212,7 @@ To be completed before onboarding any additional contributors. Full details and 
 
 | Area | Limitation | Impact | Workaround |
 |------|-----------|--------|------------|
+| MIDI out | Safari on iPad/iPhone (and every iOS browser, all WebKit) has no Web MIDI API; Apple has declined to ship it. | Rig/tempo can't be sent from an iPad or iPhone. | Use Chrome/Edge on an Android tablet, Mac or Windows PC. On Android, Bluetooth MIDI devices usually have to be connected with a BLE-MIDI connector app first so Chrome sees them; on macOS pair them in Audio MIDI Setup → MIDI Studio → Bluetooth. |
 | ChurchTools songbook | Deleting a CT song that is currently used in a ChurchTools event agenda silently removes it from that agenda. ChurchTools does not return a conflict error; the song is just gone from the event. | Loss of agenda entry — the organiser must manually re-add the correct song. | Before deleting a CT song, check in ChurchTools which events use it (`/songs/{id}/arrangements/{arrId}` is referenced by which agendas). Consider adding a pre-delete check that queries CT event usage and warns the user if any scheduled event references the song. |
 
 ---
@@ -257,5 +262,11 @@ To be completed before onboarding any additional contributors. Full details and 
 | 2026-04-26 | CT song delete calls `ctDeleteSong` directly, no Firestore tombstone | CT books bypass Firestore sync entirely; each device re-syncs from CT independently. |
 | 2026-04-29 | CT category change requires `PUT /api/songs/{id}` (not PATCH) | `PATCH /api/songs/{id}` silently ignores `categoryId`/`song_category_id` — returns 200 but makes no change. CT only updates the category via a full `PUT` with the complete song object: `{ id: String(song.id), name, author, copyright, ccli, categoryId, practice_yn: 0, shouldPractice: false, arrangements: [{ name, isDefault, tempo }] }`. Implemented as `ctPutSong` in `src/churchtools/api.ts`. |
 | 2026-04-29 | `uploadPending` accumulates errors rather than throwing on first failure | A permissions error on one entity type (e.g. teams) was blocking all subsequent entity syncs (songs, setlists). Now collects errors and reports a summary at the end so partial syncs succeed. |
+| 2026-09-27 | Kemper rig stored as `{x_kemper_rig}` directive in the song content | Same pattern as `{tempo}`/`{key}`: syncs, backs up and edits with the song, no schema/sync/rules change. `x_` directives are ignored by other ChordPro tools. Trade-off: it is per song, not per musician — if several players with different rigs share a team song, a per-user store (like song notes) would be needed. |
+| 2026-09-27 | Kemper tempo via NRPN Rig Tempo (BPM × 64), tap tempo only as fallback | NRPN sets the exact BPM in one message; four taps over Bluetooth MIDI jitter by several ms per tap, and MIDI clock would need a continuous stream. Kemper's MIDI Parameter Documentation lists Rig Tempo (page 4, param 0) but not its scale; ×64 matches a Kemper-forum SysEx example for 120 BPM and PySwitch's Kemper client (value / 64 = BPM). Tap mode stays selectable in case a firmware behaves differently. Sources: `docs/midi-kemper.md` §9. |
+| 2026-11-28 | Mid-word chords: no `<wbr>` at the chord instead of moving the word prefix | The word-boundary repair pass (added with the ruby layout in e5f5f7d, widened to columns with a real chord in 4f8d26c) moved the start of a word into the next chord's column, so in `[A]Herrlich[D]keit` both chords stacked over the "H" (and in `Me[F]nschen` the F sat over the "M"). It was a leftover from the flex layout, where split columns halved the usable width. With rubies, the two halves can stay in separate rubies: omitting the `<wbr>` between them keeps the word on one line in Chromium and WebKit, and each chord keeps its own syllable. |
+| 2026-12-02 | The ChordPro text is the single source of song metadata (title, artist, key, tempo, capo, time); the song fields are a derived cache | Two sources drifted apart: 175 imported songs had their key only in the field, so transposing them ignored it. Field-only values move into the text automatically (Dexie v6 + on sync/import); real disagreements are never auto-resolved — the user picks in a dialog (Viewer/Editor) or on Curation → Song data. Importers no longer invent 120 BPM / 4/4 |
+| 2026-12-02 | Setlist chat export copies HTML + plain text via `ClipboardItem`, numbered lines with `<br>` instead of `<ol>` | Chat composers (ChurchTools) keep simple inline formatting but often mangle lists; explicit numbers survive either way, and the plain-text flavour is used where formatting is dropped. Songs are numbered, dividers are not |
+| 2027-01-02 | A team is deleted by a Cloud Function, and the owner must type its name | The old button only deleted the local copy, so the team came back with the next sync. Server-side, members are locked out first and the deletion finishes even if the owner's device goes offline; members' devices learn about it through their personal deletion log |
 
-*Last updated: 2026-04-29*
+*Last updated: 2027-01-02*

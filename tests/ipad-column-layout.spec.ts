@@ -16,7 +16,8 @@
  * Run:  npx playwright test tests/ipad-column-layout.spec.ts
  */
 
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect } from './fixtures'
+import type { Page } from '@playwright/test'
 import { randomUUID } from 'crypto'
 
 // ── Device profile ────────────────────────────────────────────────────────────
@@ -223,6 +224,28 @@ async function seedIdb(page: Page): Promise<Seeds> {
   return { songId: ids.songId, setlistId: ids.setlistId, itemId: ids.itemId }
 }
 
+// Column count now comes from the persisted Settings default, not a screen-
+// orientation heuristic (see commit 0ad92bc — the orientation guess was
+// replaced because it made the Settings page's own default a no-op). Tests
+// that need 4-column mode set the persisted default explicitly.
+async function setDefaultColumnCount(page: Page, count: number): Promise<void> {
+  await page.evaluate((count) => new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open('ChordCrewDB')
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      const tx = db.transaction(['settings'], 'readwrite')
+      tx.onerror = () => reject(tx.error)
+      tx.oncomplete = () => resolve()
+      const getReq = tx.objectStore('settings').get('app')
+      getReq.onsuccess = () => {
+        const current = getReq.result ?? { id: 'app' }
+        tx.objectStore('settings').put({ ...current, defaultColumnCount: count })
+      }
+    }
+  }), count)
+}
+
 async function seedIdbWithContent(page: Page, content: string, title: string): Promise<Seeds> {
   const ids = {
     bookId: randomUUID(), songId: randomUUID(),
@@ -281,13 +304,17 @@ test.describe('iPad 13" landscape — 4-column layout', () => {
   test.beforeEach(async ({ page }) => {
     await waitForApp(page)
     seeds = await seedIdb(page)
+    // This whole suite exercises 4-column CSS behaviour, so pin the
+    // persisted Settings default to 4 rather than relying on orientation
+    // (there is no orientation-based default any more — see helper comment).
+    await setDefaultColumnCount(page, 4)
   })
 
-  // ── IPAD-1: landscape default is 4 columns ─────────────────────────────────
-  // getDefaultColumns() returns 4 when orientation is landscape.
-  // On a 1366×1024 viewport (width > height) this must apply automatically.
+  // ── IPAD-1: persisted Settings default (4) is applied on open ──────────────
+  // PerformancePage reads settings.defaultColumnCount on mount and applies it.
+  // (Screen orientation is not consulted — see setDefaultColumnCount comment.)
 
-  test('IPAD-1: performance page defaults to 4-column layout in landscape', async ({ page }) => {
+  test('IPAD-1: performance page applies the persisted 4-column Settings default', async ({ page }) => {
     await openPerformance(page, seeds.songId, seeds.setlistId)
 
     const columnClass = await page.evaluate(() => {
@@ -296,7 +323,7 @@ test.describe('iPad 13" landscape — 4-column layout', () => {
       return Array.from(el.classList).find(c => c.startsWith('chordpro-columns-')) ?? ''
     })
 
-    expect(columnClass, 'landscape viewport must default to 4 columns').toBe('chordpro-columns-4')
+    expect(columnClass, 'must apply the persisted 4-column Settings default').toBe('chordpro-columns-4')
   })
 
   // ── IPAD-2: page-flip container has a concrete computed height ─────────────
@@ -498,8 +525,17 @@ test.describe('iPad 13" landscape — 4-column layout', () => {
     // 4 columns (default in landscape)
     const colWidth4 = await getColumnWidthPx()
 
+    // Controls auto-hide 3 s after mount, and a hidden overlay is pointer-events-none,
+    // so on a slow engine (WebKit) the tap would fall through to the song content.
+    // Re-show them the way a user would — a pointer move (onPointerMove) — and switch
+    // immediately. A touch tap is avoided: it could hit a tap zone and change songs.
+    const overlay = page.locator('div.absolute.top-0.inset-x-0.z-10').first()
+    await page.mouse.move(300, 300)
+    await page.mouse.move(320, 310)
+    await expect(overlay).toHaveClass(/opacity-100/, { timeout: 3000 })
+
     // Switch to 5 columns
-    await page.locator('.bg-surface-2\\/80 button').filter({ hasText: '5' }).first().tap()
+    await overlay.locator('.bg-surface-2\\/80 button').filter({ hasText: '5' }).first().tap()
     await page.waitForTimeout(300)
     const colWidth5 = await getColumnWidthPx()
 
@@ -521,8 +557,8 @@ test.describe('iPad 13" landscape — 4-column layout', () => {
 // NOTE: this check is meaningful when run with WebKit (Safari engine). On Chromium
 // the bug does not occur, so these tests act as structural regression guards only
 // unless run via the ipad-13-landscape-webkit project.
-async function checkHorizontalOverflow(page: Page): Promise<{ overflowing: string[]; columnWidthPx: number; containerHeight: number }> {
-  return page.evaluate(() => {
+async function checkHorizontalOverflow(page: Page, tolerance = 6): Promise<{ overflowing: string[]; columnWidthPx: number; containerHeight: number }> {
+  return page.evaluate((TOLERANCE) => {
     const output = document.querySelector('.chordpro-output.page-flip') as HTMLElement | null
     if (!output) return { overflowing: [], columnWidthPx: 0, containerHeight: 0 }
 
@@ -532,7 +568,6 @@ async function checkHorizontalOverflow(page: Page): Promise<{ overflowing: strin
     const columnGap   = parseFloat(style.columnGap) || 24
     const columnWidth = (output.clientWidth - (columnCount - 1) * columnGap) / columnCount
     const columnStride = columnWidth + columnGap
-    const TOLERANCE = 6  // px — sub-pixel rendering noise tolerance
 
     const outputRect = output.getBoundingClientRect()
     const overflowing: string[] = []
@@ -555,10 +590,26 @@ async function checkHorizontalOverflow(page: Page): Promise<{ overflowing: strin
           overflowing.push(`"${text}" overflows col ${colIndex + 1} by ${Math.round(overflow)}px`)
         }
       })
+
+      // Plain lyric text following a ruby (the rest of a long run under one
+      // chord): every wrapped line fragment must stay within the column too
+      row.querySelectorAll<HTMLElement>('.lyric-rest').forEach((span) => {
+        if (!span.textContent?.trim()) return
+        const range = document.createRange()
+        range.selectNodeContents(span)
+        for (const rect of Array.from(range.getClientRects())) {
+          const overflow = rect.right - outputRect.left - colRightEdge
+          if (overflow > TOLERANCE) {
+            const text = span.textContent.trim().slice(0, 30)
+            overflowing.push(`"${text}" overflows col ${colIndex + 1} by ${Math.round(overflow)}px`)
+            break
+          }
+        }
+      })
     })
 
     return { overflowing, columnWidthPx: Math.round(columnWidth), containerHeight }
-  })
+  }, tolerance)
 }
 
 test.describe('iPad 13" landscape — zoom / font-scale regression (real song)', () => {
@@ -619,6 +670,12 @@ test.describe('iPad 13" landscape — zoom / font-scale regression (real song)',
   // At 2.5× font scale, individual lyric words are very wide relative to the
   // ~311px CSS column width. Without overflow-wrap:break-word, long words/phrases
   // in ruby elements overflow and visually overlap the adjacent column.
+  //
+  // A single <ruby> is an atomic inline box — WebKit never wraps text inside
+  // it. SongRenderer therefore puts only the first word(s) of a lyric run into
+  // the ruby (splitRubyBase); the rest is plain text that wraps normally, so
+  // multi-word runs like "Gott bahnt immer einen" no longer overshoot.
+  const MAX_ZOOM_TOLERANCE = 6
 
   test('IPAD-11: lyrics stay within column at fontScale 2.5 (maximum zoom)', async ({ page }) => {
     await page.goto('/')
@@ -627,11 +684,75 @@ test.describe('iPad 13" landscape — zoom / font-scale regression (real song)',
     await openPerformance(page, seeds.songId, seeds.setlistId)
     await page.waitForTimeout(400)
 
-    const { overflowing, columnWidthPx, containerHeight } = await checkHorizontalOverflow(page)
+    const { overflowing, columnWidthPx, containerHeight } = await checkHorizontalOverflow(page, MAX_ZOOM_TOLERANCE)
     expect(containerHeight, 'column height must be concrete at 2.5× scale').toBeGreaterThan(100)
     expect(
       overflowing,
       `No lyric element should overflow its column at fontScale=2.5 (col width: ${columnWidthPx}px):\n` + overflowing.join('\n')
     ).toHaveLength(0)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Long lyric run under a single chord — bug: line overshoots the column end
+// ─────────────────────────────────────────────────────────────────────────────
+
+// A whole phrase sung over one chord. Each chord position used to become one
+// <ruby> holding the entire phrase; a ruby is an atomic inline box in Chromium
+// and WebKit, so the phrase could never wrap and ran past the column edge.
+const LONG_RUN_SONG = `{title: Long Run Test}
+{key: G}
+
+{start_of_verse: Verse 1}
+[G]Over the mountains and over the sea, your love is reaching out for me, never failing [D]here
+[Em]Und wenn die Nacht am dunkelsten ist, bist du das Licht, das niemals erlischt, [C]Herr
+{end_of_verse}
+`
+
+test.describe('iPad 13" landscape — long lyric run under one chord', () => {
+  let seeds: Seeds
+
+  test.beforeEach(async ({ page }) => {
+    await waitForApp(page)
+    await setDefaultColumnCount(page, 4)
+    seeds = await seedIdbWithContent(page, LONG_RUN_SONG, 'Long Run Test')
+  })
+
+  // ── IPAD-12: a phrase longer than the column wraps inside the column ───────
+  for (const scale of [1, 1.5, 2.5]) {
+    test(`IPAD-12: long lyric run wraps within the column at fontScale ${scale}`, async ({ page }) => {
+      await page.goto('/')
+      await page.evaluate((s) => localStorage.setItem('chordcrew-font-scale', String(s)), scale)
+      await openPerformance(page, seeds.songId, seeds.setlistId)
+      await page.waitForTimeout(400)
+
+      const { overflowing, columnWidthPx } = await checkHorizontalOverflow(page)
+      expect(
+        overflowing,
+        `No lyric element should overflow its column (col width: ${columnWidthPx}px):\n` + overflowing.join('\n')
+      ).toHaveLength(0)
+
+      // The lyrics must still be complete and in order
+      const text = await page.locator('.chordpro-output').evaluate((el) => {
+        const clone = el.cloneNode(true) as HTMLElement
+        clone.querySelectorAll('rt').forEach((rt) => rt.remove())
+        return clone.textContent?.replace(/\s+/g, ' ') ?? ''
+      })
+      expect(text).toContain('Over the mountains and over the sea, your love is reaching out for me, never failing here')
+      expect(text).toContain('Und wenn die Nacht am dunkelsten ist, bist du das Licht, das niemals erlischt, Herr')
+    })
+  }
+
+  // ── IPAD-13: the chord stays above the first word it belongs to ────────────
+  test('IPAD-13: chord stays anchored above the start of its lyric run', async ({ page }) => {
+    await openPerformance(page, seeds.songId, seeds.setlistId)
+    const anchors = await page.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('.chordpro-output ruby')).map((ruby) => ({
+        chord: ruby.querySelector('rt')?.textContent ?? '',
+        base: Array.from(ruby.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(''),
+      }))
+    )
+    expect(anchors.find((a) => a.chord === 'G')?.base.trim().startsWith('Over')).toBe(true)
+    expect(anchors.find((a) => a.chord === 'Em')?.base.trim().startsWith('Und')).toBe(true)
   })
 })

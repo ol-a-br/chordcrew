@@ -4,11 +4,14 @@
     "noImplicitReturns": true,
     "noUnusedLocals": true,
     "outDir": "lib",
+    "rootDir": "src",
+    "esModuleInterop": true,
     "sourceMap": true,
     "strict": true,
     "target": "es2020",
     "lib": ["es2020"]
   },
   "compileOnSave": true,
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
 }

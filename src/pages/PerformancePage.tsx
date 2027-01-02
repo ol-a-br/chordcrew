@@ -2,14 +2,16 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useFontScale } from '@/hooks/useFontScale'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
+import { useTranslation } from 'react-i18next'
 import { X, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, AlignLeft, ZoomIn, ZoomOut, List, Pencil, StickyNote } from 'lucide-react'
 import { db, getSettings, saveSettings, getSongNote, markPending } from '@/db'
 import { SongRenderer, prewarmSongCache, isSongCached, getCachedHtml } from '@/components/viewer/SongRenderer'
 import { useKeyboardNav } from '@/hooks/useKeyboard'
 import { transposeKey } from '@/utils/chordpro'
-import { NotesPanel } from '@/components/shared/NotesPanel'
+import { NotesPanel, NOTES_PANEL_WIDTH_REM } from '@/components/shared/NotesPanel'
 import { useAuth } from '@/auth/AuthContext'
-import type { SetlistItem } from '@/types'
+import { useSongMidi } from '@/midi/useSongMidi'
+import type { SetlistItem, NotesPanelSize } from '@/types'
 
 
 // Module-level: all three variables persist across React component remounts.
@@ -36,6 +38,7 @@ export default function PerformancePage() {
   const { id } = useParams<{ id: string }>()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
+  const { t } = useTranslation()
   const song = useLiveQuery(() => id ? db.songs.get(id) : undefined, [id])
 
   const setlistId = searchParams.get('setlistId')
@@ -50,10 +53,14 @@ export default function PerformancePage() {
   const [metronome, setMetronome]     = useState(false)
   const [beat, setBeat]               = useState(false)
   const [metronomeMode, setMetronomeMode] = useState<'light' | 'sound' | 'both'>('light')
+  const [metronomeLarge, setMetronomeLarge] = useState(false)
   const [showNotes, setShowNotes]     = useState(false)
   const [noteAutoShowMs, setNoteAutoShowMs] = useState(2000)
+  const [notesAlwaysShow, setNotesAlwaysShow] = useState(false)
+  const [notesPanelSize, setNotesPanelSize] = useState<NotesPanelSize>('medium')
   const [songHtmlReady, setSongHtmlReady] = useState(false)
   const [swipeHint, setSwipeHint] = useState<{ dir: 'prev' | 'next'; targetPos: number } | null>(null)
+  const [atSongEnd, setAtSongEnd] = useState(false)
 
   const { user } = useAuth()
 
@@ -110,9 +117,25 @@ export default function PerformancePage() {
     if (currentSetlistItem.columnCount) setColumns(currentSetlistItem.columnCount)
   }, [currentSetlistItem])
 
+  // ── MIDI out: Kemper rig + tempo on song change (silent, no network) ─────
+  useSongMidi(song)
+
   // ── Book lookup for team ID (notes indicator) ────────────────────────────
   const book = useLiveQuery(() => song?.bookId ? db.books.get(song.bookId) : undefined, [song?.bookId])
   const teamId = book?.sharedTeamId
+
+  // ── Disable the browser's swipe-back gesture while performing ─────────────
+  // At the first column a backward swipe can't scroll any further, so Chrome
+  // treats the overscroll as "history back" and leaves performance mode instead
+  // of letting handleTouchEnd go to the previous song. The gesture is governed
+  // by the root scroller, and swipes can start on the tap-zone overlay rather
+  // than the scroll container, so the rule goes on <html>, only while mounted.
+  useEffect(() => {
+    const root = document.documentElement
+    const previous = root.style.overscrollBehaviorX
+    root.style.overscrollBehaviorX = 'none'
+    return () => { root.style.overscrollBehaviorX = previous }
+  }, [])
 
   // ── Load settings ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -120,22 +143,28 @@ export default function PerformancePage() {
       setColumns(s.defaultColumnCount)
       setMetronomeMode(s.metronomeMode)
       setNoteAutoShowMs(s.noteAutoShowMs ?? 2000)
+      setNotesAlwaysShow(s.notesAlwaysShow ?? false)
+      setNotesPanelSize(s.notesPanelSize ?? 'medium')
+      setMetronomeLarge(s.metronomeLarge ?? false)
     })
   }, [])
 
   // ── Auto-show notes on song transition ───────────────────────────────────
+  // With "Always show notes" the note stays open (no auto-hide timer).
   useEffect(() => {
-    if (!user || !id || noteAutoShowMs <= 0) return
+    if (!user || !id || (!notesAlwaysShow && noteAutoShowMs <= 0)) return
     // Only auto-show if the user has a note for this song
     getSongNote(id, user.id).then(note => {
       if (!note?.content?.trim()) return
       setShowNotes(true)
       if (notesHideTimer.current) clearTimeout(notesHideTimer.current)
-      notesHideTimer.current = setTimeout(() => setShowNotes(false), noteAutoShowMsRef.current)
+      if (!notesAlwaysShow) {
+        notesHideTimer.current = setTimeout(() => setShowNotes(false), noteAutoShowMsRef.current)
+      }
     })
     return () => { if (notesHideTimer.current) clearTimeout(notesHideTimer.current) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, user?.id])
+  }, [id, user?.id, notesAlwaysShow])
 
   // ── Metronome: visual flash + optional audio click ────────────────────────
   useEffect(() => {
@@ -289,7 +318,39 @@ export default function PerformancePage() {
   useEffect(() => {
     const el = contentRef.current
     if (el) { el.scrollLeft = 0; el.scrollTop = 0 }
+    setAtSongEnd(false)
   }, [id])
+
+  // ── Track whether we're at the last column/page of the song ──────────────
+  useEffect(() => {
+    const el = contentRef.current
+    if (!el) return
+    const check = () => {
+      if (columns > 1) {
+        setAtSongEnd(el.scrollLeft + el.clientWidth >= el.scrollWidth - 10)
+      } else {
+        setAtSongEnd(el.scrollTop + el.clientHeight >= el.scrollHeight - 4)
+      }
+    }
+    check()
+    el.addEventListener('scroll', check, { passive: true })
+    // The docked notes column changes the song's width → columns reflow
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    return () => { el.removeEventListener('scroll', check); ro.disconnect() }
+  }, [id, columns, songHtmlReady])
+
+  // ── Docking/undocking the permanent notes mid-song: re-align to a column ──
+  const notesDockedNow = notesAlwaysShow && showNotes && !!user
+  useEffect(() => {
+    const el = contentRef.current
+    if (!el || columns <= 1 || el.scrollLeft === 0) return
+    const raf = requestAnimationFrame(() => {
+      const stride = getColumnStride()
+      if (stride > 0) el.scrollTo({ left: Math.round(el.scrollLeft / stride) * stride, behavior: 'auto' })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [notesDockedNow, columns, getColumnStride])
 
   // ── Async render: let spinner paint before blocking ChordSheetJS parse ───────
   // Cache hit → songHtmlReady = true immediately (no spinner).
@@ -464,12 +525,20 @@ export default function PerformancePage() {
   }
 
   const isMultiColumn = columns > 1
+  // Permanent notes get their own screen area (the song narrows) so they never
+  // hide the last column; brief auto-shown notes float over the song instead.
+  const notesDocked = notesDockedNow
+  const notesWidth = `min(${NOTES_PANEL_WIDTH_REM[notesPanelSize]}rem, 45vw)`
   const trayItems = setlistItems ?? []
 
   return (
     <div
       className="fixed inset-0 bg-surface-0 flex flex-col z-50"
-      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      // Keep song content out of the top safe area: since iPadOS 26 the system
+      // draws a blurred scroll-edge effect behind the status bar, which smears
+      // any lyrics underneath it. The absolutely positioned controls overlay
+      // still starts at the viewport top and pads itself below the status bar.
+      style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
       onPointerMove={(e) => { if (e.pointerType === 'mouse') resetHideTimer() }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
@@ -487,7 +556,7 @@ export default function PerformancePage() {
           <X size={20} />
         </button>
 
-        <button onClick={() => navigate(`/editor/${id}`)} className="text-ink-muted hover:text-ink p-1 shrink-0" title="Edit song">
+        <button onClick={() => navigate(`/editor/${id}`)} className="text-ink-muted hover:text-ink p-1 shrink-0" title={t('performance.editSong')}>
           <Pencil size={16} />
         </button>
 
@@ -502,7 +571,7 @@ export default function PerformancePage() {
               onClick={() => prevSongId && navigate(`/perform/${prevSongId}?setlistId=${setlistId}&pos=${currentPos - 1}`)}
               disabled={!prevSongId}
               className="p-0.5 text-ink-faint hover:text-ink disabled:opacity-30"
-              title="Previous song"
+              title={t('viewer.prevSong')}
             >
               <ChevronLeft size={14} />
             </button>
@@ -513,7 +582,7 @@ export default function PerformancePage() {
               onClick={() => nextSongId && navigate(`/perform/${nextSongId}?setlistId=${setlistId}&pos=${currentPos + 1}`)}
               disabled={!nextSongId}
               className="p-0.5 text-ink-faint hover:text-ink disabled:opacity-30"
-              title="Next song"
+              title={t('viewer.nextSong')}
             >
               <ChevronRight size={14} />
             </button>
@@ -526,7 +595,7 @@ export default function PerformancePage() {
             className={`relative p-1.5 rounded shrink-0 transition-colors ${
               metronome ? 'text-chord' : 'text-ink-muted hover:text-ink'
             }`}
-            title={`Metronome — ${song.transcription.tempo} BPM`}
+            title={t('performance.metronome', { bpm: song.transcription.tempo })}
           >
             ♩
             {metronome && metronomeMode !== 'sound' && (
@@ -596,7 +665,7 @@ export default function PerformancePage() {
           <button
             onClick={() => { setShowTray(t => !t); resetHideTimer() }}
             className={`p-1.5 rounded shrink-0 ${showTray ? 'text-chord' : 'text-ink-muted hover:text-ink'}`}
-            title="Song list"
+            title={t('performance.songList')}
           >
             <List size={15} />
           </button>
@@ -611,19 +680,20 @@ export default function PerformancePage() {
               resetHideTimer()
             }}
             className={`p-1.5 rounded shrink-0 ${showNotes ? 'text-chord' : 'text-ink-muted hover:text-ink'}`}
-            title="My notes"
+            title={t('viewer.myNotes')}
           >
             <StickyNote size={15} />
           </button>
         )}
       </div>
 
-      {/* Song content */}
+      {/* Song content (+ docked notes column when notes are permanent) */}
+      <div className="flex-1 min-h-0 flex">
       {isMultiColumn ? (
         /* Multi-column: horizontal column-by-column flip, scrollbar hidden */
         <div
           ref={contentRef}
-          className="flex-1 overflow-x-auto overflow-y-hidden hide-scrollbar"
+          className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden hide-scrollbar"
           onClick={resetHideTimer}
         >
           {/* Padding shrinks when controls hide to reclaim screen space */}
@@ -651,7 +721,7 @@ export default function PerformancePage() {
         /* Single column: vertical page-flip */
         <div
           ref={contentRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden hide-scrollbar px-6 pb-6"
+          className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden hide-scrollbar px-6 pb-6"
           onClick={resetHideTimer}
           style={{
             paddingTop: showControls ? '4rem' : '0.5rem',
@@ -670,31 +740,69 @@ export default function PerformancePage() {
           />
         </div>
       )}
+      {notesDocked && (
+        /* z-[5]: above the tap zones (so the note is tappable/editable), below the
+           controls overlay (z-10) so the toolbar's notes toggle stays reachable */
+        <aside
+          className="relative z-[5] shrink-0 h-full"
+          style={{
+            width: notesWidth,
+            paddingTop: showControls ? '3.5rem' : '0',
+            transition: 'padding-top 300ms ease-in-out',
+          }}
+        >
+          <NotesPanel
+            songId={song.id}
+            userId={user.id}
+            teamId={teamId}
+            onClose={() => setShowNotes(false)}
+            performanceMode
+            docked
+            size={notesPanelSize}
+          />
+        </aside>
+      )}
+      </div>
 
       {/* Persistent metronome — always visible above tap zones, toolbar-independent */}
       {song.transcription.tempo > 0 && (
-        <div className="absolute bottom-6 right-3 z-40 flex flex-col items-center gap-1.5 pointer-events-none">
+        <div
+          className="absolute bottom-6 z-40 flex flex-col items-center gap-1.5 pointer-events-none"
+          style={{ right: notesDocked ? `calc(${notesWidth} + 0.75rem)` : '0.75rem' }}
+        >
           {/* Beat indicator dot — shown for light/both modes */}
           {metronomeMode !== 'sound' && (
-            <span className={`w-2.5 h-2.5 rounded-full transition-colors duration-75 ${
+            <span className={`rounded-full transition-colors duration-75 ${
+              metronomeLarge ? 'w-5 h-5' : 'w-2.5 h-2.5'
+            } ${
               metronome && beat ? 'bg-chord' : metronome ? 'bg-chord/30' : 'bg-ink-faint/20'
             }`} />
           )}
           {/* Toggle button — always visible; active = chord colour, inactive = muted */}
           <button
-            className={`pointer-events-auto p-2 rounded-full text-lg leading-none select-none transition-colors ${
+            className={`pointer-events-auto rounded-full leading-none select-none transition-colors ${
+              metronomeLarge ? 'p-4 text-4xl' : 'p-2 text-lg'
+            } ${
               metronome
                 ? 'text-chord bg-chord/10'
                 : 'text-ink-muted bg-surface-2/60'
             }`}
             onClick={(e) => { e.stopPropagation(); toggleMetronome() }}
-            title={`Toggle metronome — ${song.transcription.tempo} BPM`}
-            aria-label={`Toggle metronome — ${song.transcription.tempo} BPM`}
+            title={t('performance.toggleMetronome', { bpm: song.transcription.tempo })}
+            aria-label={t('performance.toggleMetronome', { bpm: song.transcription.tempo })}
           >
             ♩
           </button>
         </div>
       )}
+
+      {/* End-of-song marker — amber bar on right edge when last column is visible */}
+      <div
+        className={`fixed top-0 bottom-0 w-1.5 z-30 pointer-events-none transition-opacity duration-300 ${
+          atSongEnd && nextSongId ? 'opacity-100' : 'opacity-0'
+        }`}
+        style={{ right: notesDocked ? notesWidth : 0, background: 'linear-gradient(to left, rgba(245,158,11,0.85), rgba(245,158,11,0))' }}
+      />
 
       {/* Tap zones: left half = prev, right half = next.
           Two guards against accidental double-trigger after a swipe:
@@ -730,8 +838,8 @@ export default function PerformancePage() {
         </div>
       )}
 
-      {/* Notes panel — right-side overlay in performance mode */}
-      {showNotes && user && (
+      {/* Notes panel — brief right-side overlay (auto-show on song transition) */}
+      {showNotes && user && !notesDocked && (
         <div
           className="absolute inset-0 z-40 pointer-events-none"
           onClick={e => e.stopPropagation()}
@@ -743,6 +851,7 @@ export default function PerformancePage() {
               teamId={teamId}
               onClose={() => setShowNotes(false)}
               performanceMode
+              size={notesPanelSize}
             />
           </div>
         </div>
@@ -759,7 +868,7 @@ export default function PerformancePage() {
           {/* Slide-up panel */}
           <div className="absolute bottom-0 inset-x-0 z-30 bg-surface-1 border-t border-surface-3 rounded-t-2xl max-h-[65vh] flex flex-col shadow-2xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-surface-3 shrink-0">
-              <span className="text-sm font-semibold text-ink">Setlist</span>
+              <span className="text-sm font-semibold text-ink">{t('performance.setlist')}</span>
               <button
                 onClick={() => setShowTray(false)}
                 className="p-1 text-ink-muted hover:text-ink"
@@ -803,7 +912,7 @@ export default function PerformancePage() {
                     </span>
                     <div className="flex-1 min-w-0">
                       <div className={`text-sm font-medium truncate ${isCurrent ? 'text-chord' : 'text-ink'}`}>
-                        {songData?.title ?? 'Unknown'}
+                        {songData?.title ?? t('setlistDetail.unknownSong')}
                       </div>
                       {songData?.artist && (
                         <div className="text-xs text-ink-muted truncate">{songData.artist}</div>

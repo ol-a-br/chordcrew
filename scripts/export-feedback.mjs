@@ -54,7 +54,10 @@ console.log(`Found ${snapshot.size} feedback entries.`)
 const csvHeaders = ['date', 'stars', 'category', 'message', 'userId', 'userEmail', 'displayName', 'appVersion', 'language']
 
 function escapeCsv(value) {
-  const str = String(value ?? '')
+  let str = String(value ?? '')
+  // Feedback is written by users: a leading = + - @ would run as a formula when
+  // the file is opened in Excel, Numbers or Sheets. A quote keeps it text.
+  if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`
   if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`
   }

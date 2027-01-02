@@ -101,7 +101,7 @@
 | RENDER-13 | Section badge rendered as graphical bordered box; repeated sections show superscript count (B²). | done |
 | RENDER-14 | Spaces between adjacent chords in chord-only lines preserved in rendered output. | done |
 | RENDER-15 | Non-chord text in chord position (e.g. "(To Bridge)", "(last Time)") rendered as italic, muted prose — not yellow chord style. | done |
-| RENDER-16 | Mid-word chord columns (chord placed inside a word, e.g. `Kni[Am]en`) are grouped in a `display:inline-flex; flex-wrap:nowrap` DOM wrapper so the word cannot be split across lines by the row's flex-wrap. | done |
+| RENDER-16 | A chord placed inside a word (e.g. `Kni[Am]en`, `[A]Herrlich[D]keit`) sits over its own syllable, and the word is never split across lines at the chord: no line-break opportunity (`<wbr>`) is inserted between the two halves. Covered by `tests/chord-rendering.spec.ts` ("chord inside a word") and TUX-9. | done |
 
 ---
 
@@ -144,6 +144,7 @@
 | SET-11 | Optional planned date/time on setlist. | done |
 | SET-12 | Duplicate a setlist for recurring services. | done |
 | SET-13 | Present mode for setlist (full-screen, song counter, wake lock). | done |
+| SET-14 | Export menu on setlist: download CSV, or copy as rich text (HTML + plain-text fallback: numbered songs with artist, slot key, tempo, dividers, notes) for pasting into a chat message, e.g. ChurchTools group chat. | done |
 
 ---
 
@@ -196,6 +197,7 @@
 | I18N-02 | German UI (Deutsch) — full translation. | done |
 | I18N-03 | Language switcher in Settings. | done |
 | I18N-04 | Song content is language-agnostic (ChordPro format). | done |
+| I18N-05 | Static localization only: every UI text comes from `src/i18n/<lang>.json` (no hardcoded UI strings, enforced by `src/i18n/i18n.test.ts`); nothing is translated at runtime. Browser machine translation is disabled (`translate="no"` + `notranslate` meta) — it rewrote chords ("Am" → "Bin") and crashed React. Adding a language = new JSON file + one entry in `LANGUAGES` (`src/i18n/index.ts`). | done |
 
 ---
 
@@ -213,6 +215,26 @@
 
 ---
 
+## REQ-MIDI — MIDI Out (Kemper Profiler)
+
+Opening a song sends its guitar rig and tempo to a Kemper Profiler over Web MIDI (e.g. CME WIDI Master Bluetooth adapter on the Kemper's MIDI In). Code: `src/midi/`. Implementation, byte-level protocol, hardware test checklist and sources: [`midi-kemper.md`](midi-kemper.md).
+
+| ID | Requirement | Status |
+|----|-------------|--------|
+| MIDI-01 | Rig per song via the custom directive `{x_kemper_rig: …}` in the song content: a program number `1–128` (Program Change) or `Performance.Slot` such as `6.2` (Bank Select LSB + Program Change, 5 slots per performance, banks of 128). | done |
+| MIDI-02 | Tempo comes from the existing `{tempo}` directive (`transcription.tempo`); no separate BPM field. | done |
+| MIDI-03 | Tempo method per device: **Exact** (default) = NRPN write of Rig Tempo, address page 4 / parameter 0, raw value BPM × 64; **Tap** = 4 × CC 30 (value 0) one beat apart. No MIDI clock (continuous, jitters over Bluetooth). | done |
+| MIDI-04 | Rig is sent first; the tempo follows 300 ms later so a tempo stored in the rig can't override it. Messages carry Web MIDI timestamps, and each song's messages queue behind the previous song's so tap sequences never interleave. | done |
+| MIDI-05 | Sent on song change in Viewer and Performance mode. Re-opening the same song (e.g. Viewer → Present) does not resend; the current song is sent again when the selected output (re)connects. | done |
+| MIDI-06 | Settings → MIDI: on/off, output device (remembered by id and name), channel 1–16, *Send rig change* and *Send tempo* switches (each on by default; rig off = the Kemper keeps its current rig for every song), tempo method, test sender. Stored in the local settings row — per device, never synced. | done |
+| MIDI-07 | Stage-safe: no UI, toasts or network from the send path; errors are swallowed; the MIDI permission prompt can only appear from Settings. | done |
+| MIDI-08 | Browsers without Web MIDI (Safari on iPad/iPhone) no-op silently; Settings explains the limitation and points iPad/iPhone users to the *Web MIDI Browser* app. | done |
+| MIDI-09 | Editor metadata bar shows a Rig field (writes `{x_kemper_rig}`, shows "PC 17" / "Perf 6 · Slot 2" / "invalid") in the first row while MIDI is enabled, otherwise in the expandable row (so rigs can be set on devices without Web MIDI). | done |
+| MIDI-10 | iPad/iPhone via the *Web MIDI Browser* app: works with its non-standard polyfill (fake Promise, non-iterable port maps, numeric port ids); its lone "Bluetooth" output (e.g. WIDI Master) is auto-selected. Settings shows the underlying reason when MIDI access fails. See `midi-kemper.md` §4.1. | done |
+| MIDI-11 | *Kemper rigs* table (`/midi/rigs`, linked from Settings → MIDI): rig and tempo of every song, editable inline; filter by book, search, status (rig set / no rig / invalid); sort by title or rig. Bulk **Replace rig** for reorganised performances: one rig (`6.2 → 8.3`), a whole performance keeping each slot (`6.* → 8.*`), or remove (empty To); applies to the filtered songs, previews each change, needs a confirm click. ChurchTools songs, read-only books and team-reader songs are shown locked. Each change saves a song version and marks the song for sync. | done |
+
+---
+
 ## REQ-TEAMS — Teams & Collaboration
 
 | ID | Requirement | Status |
@@ -227,6 +249,7 @@
 | TEAMS-08 | Reader role: view and transpose; no edit or delete. | done |
 | TEAMS-09 | Contributor role: add, edit, delete songs and setlists within team space. | done |
 | TEAMS-10 | Owner role: all Contributor rights plus membership and role management. | done |
+| TEAMS-11 | The owner can delete a team entirely: songs, books, setlists, invites and access are removed in the cloud at once, on the owner's device at once, and on all other members' devices at their next sync. Songs copied to personal books and private notes stay. Requires typing the team name; a click or Enter is not enough. | done |
 
 ---
 
@@ -271,6 +294,10 @@ Team members can take private notes on any song. Notes are visible only to the a
 | NOTES-06 | In the Editor, a subtle indicator badge shows when any team member has notes for the song (without revealing content) — helps worship leaders avoid accidental data loss. | done |
 | NOTES-07 | Note indicator stored at `/teams/{teamId}/noteIndicators/{songId}` in Firestore; updated on save/delete. | done |
 | NOTES-08 | Note duration configurable in Settings (Performance section) — slider 1–10 s, default 2 s. | done |
+| NOTES-09 | "Always show notes" setting (Performance section, default off): the note opens automatically for every song that has one, in Viewer and Performance mode, and stays open (no auto-hide; the duration slider is hidden). The toggle button still closes it for the current song. | done |
+| NOTES-10 | In Performance mode an open note never takes keyboard focus, so pedal/arrow keys keep turning pages. Editing starts only when the user taps into the note; Escape (or tapping the song) leaves it. | done |
+| NOTES-11 | With "Always show notes", Performance mode gives the note its own fixed column on the right: the song area narrows and reflows, so the note never hides the last column. Brief auto-shown notes (setting off) still float over the song. | done |
+| NOTES-12 | "Notes area size" setting (Small / Medium / Large, default Medium = previous size): panel width in Performance mode (12 / 18 / 24 rem, max 45 % of the screen), text-area height in the Viewer. | done |
 
 ---
 

@@ -1,5 +1,7 @@
 // ─── Core entity types — mirrors the ChordCrew spec data model ───────────────
 
+import type { LanguageCode } from '@/i18n'
+
 export interface User {
   id: string
   email: string
@@ -120,7 +122,11 @@ export interface TeamInvite {
   email: string
   role: 'contributor' | 'reader'
   invitedAt: number
-  token?: string   // random token for link-based invites (no email match required)
+  // Link-based invites (no email match required). Every member can read the team
+  // document, so it holds only the SHA-256 of the link's random token — otherwise
+  // a reader could use an open contributor link for a second account.
+  tokenHash?: string
+  token?: string   // legacy: raw token from older app versions, hashed on the next write
 }
 
 export interface Team {
@@ -134,6 +140,12 @@ export interface Team {
   invites: TeamInvite[]
   createdAt: number
   updatedAt: number
+  // Access-control fields derived from ownerId/members/invites by
+  // withAccessFields() (src/utils/teamAccess.ts). Firestore security rules and
+  // the invite Cloud Functions rely on them — never set them by hand.
+  memberIds?: string[]                        // owner + every member uid
+  roles?: Record<string, TeamMemberRole>      // uid → role
+  inviteEmails?: string[]                     // lower-cased emails of pending email invites
 }
 
 export interface SongNote {
@@ -159,8 +171,10 @@ export interface SyncState {
 
 // ─── UI / app state types ─────────────────────────────────────────────────────
 
+export type NotesPanelSize = 'small' | 'medium' | 'large'
+
 export interface AppSettings {
-  language: 'en' | 'de'
+  language: LanguageCode
   darkMode: boolean
   defaultColumnCount: number  // 1–5
   pedalKeyNext: string        // keydown event.key, default "ArrowRight"
@@ -169,10 +183,21 @@ export interface AppSettings {
   continuousScroll: boolean   // false = page-flip (default), true = continuous scroll
   onboardingDone: boolean     // true after user completes or skips onboarding
   metronomeMode: 'light' | 'sound' | 'both'  // visual flash only, audio only, or both
+  metronomeLarge: boolean                     // large metronome button + beat dot in performance mode
   noteAutoShowMs: number  // ms to auto-show notes on song transition in performance mode
+  notesAlwaysShow: boolean  // keep the user's note open whenever a song with a note is shown (Viewer + Performance)
+  notesPanelSize: NotesPanelSize  // notes area: width in Performance mode, height in Viewer
   churchToolsUrl: string
   churchToolsToken: string
   churchToolsCategoryId: number  // CT song category id; 0 = first/default category
+  // MIDI out (Kemper Profiler) — per device, never synced. See src/midi/.
+  midiEnabled: boolean           // send the song's rig + tempo when a song is opened
+  midiOutputId: string           // selected Web MIDI output port id ('' = none)
+  midiOutputName: string         // its name — fallback match when the browser assigns a new port id
+  midiChannel: number            // 1–16 (the Kemper listens on its "MIDI Global Channel", default Omni)
+  midiSendRig: boolean           // send the song's {x_kemper_rig}; off = keep whatever rig is loaded on the Kemper
+  midiSendTempo: boolean         // send the song's {tempo}
+  midiTempoMode: 'nrpn' | 'tap'  // exact Rig Tempo via NRPN, or 4× Tap Tempo
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -185,10 +210,20 @@ export const DEFAULT_SETTINGS: AppSettings = {
   continuousScroll: false,
   onboardingDone: false,
   metronomeMode: 'light',
+  metronomeLarge: false,
   noteAutoShowMs: 2000,
+  notesAlwaysShow: false,
+  notesPanelSize: 'medium',
   churchToolsUrl: '',
   churchToolsToken: '',
   churchToolsCategoryId: 0,
+  midiEnabled: false,
+  midiOutputId: '',
+  midiOutputName: '',
+  midiChannel: 1,
+  midiSendRig: true,
+  midiSendTempo: true,
+  midiTempoMode: 'nrpn',
 }
 
 // ─── chords.wiki import types ─────────────────────────────────────────────────

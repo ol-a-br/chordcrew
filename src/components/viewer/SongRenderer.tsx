@@ -1,5 +1,6 @@
 import { useMemo, useRef, useEffect } from 'react'
-import { renderToHtml, isKnownChord, expandRepeatSections, transposeKey, transposeChordName, extractMeta } from '@/utils/chordpro'
+import { useTranslation } from 'react-i18next'
+import { renderToHtml, isKnownChord, expandRepeatSections, transposeKey, transposeChordName, spellingKey } from '@/utils/chordpro'
 
 // ─── Module-level render cache ────────────────────────────────────────────────
 // Persists across component remounts for the session lifetime.
@@ -65,6 +66,112 @@ function isChorusLabel(text: string): boolean {
   return CHORUS_TERMS.some(t => lower === t || lower.startsWith(t + ' ') || lower.startsWith(t + '-'))
 }
 
+// Approximate glyph widths, in em of the lyric font: a chord is JetBrains Mono
+// (0.6em per char) at the rt's 0.85em size; Barlow Condensed lyrics average
+// ~0.4em per char. Used to estimate how much lyric text covers a chord's width.
+const CHORD_CHAR_EM = 0.51
+const LYRIC_CHAR_EM = 0.4
+
+/**
+ * Split a chord position's lyric run into the part that goes into the <ruby>
+ * base and the rest, which follows the ruby as plain text.
+ *
+ * A ruby (base + chord) is an atomic inline box: WebKit/Safari never wraps
+ * text inside it, so a whole phrase sung over one chord ran past the column
+ * edge on iPad. The base therefore keeps only whole words until it is about as
+ * wide as the chord — so the chord still sits over its words without opening
+ * a gap after them — and everything after that wraps like normal text.
+ */
+export function splitRubyBase(lyrics: string, chord: string): [base: string, rest: string] {
+  const minChars = chord ? Math.ceil(chord.length * CHORD_CHAR_EM / LYRIC_CHAR_EM) + 1 : 0
+  const words = /\S+/g
+  let word: RegExpExecArray | null
+  while ((word = words.exec(lyrics))) {
+    const end = word.index + word[0].length
+    if (end >= minChars) return [lyrics.slice(0, end), lyrics.slice(end)]
+  }
+  return [lyrics, '']
+}
+
+// Minimum space between two chords on the same line, in em of the chord font.
+const CHORD_GAP_EM = 0.5
+
+/**
+ * Keep adjacent chords on a line apart: where a chord would touch or overlap
+ * the next one, add space before the next chord so the lyric spreads out.
+ *
+ * Browsers disagree on how wide a ruby is when its chord is wider than its
+ * lyric ("[Cmaj7/G]Na - [Am/G]me"): Chromium widens the ruby to the chord, so
+ * the next chord merely touches it ("Cmaj7/GAm/G"); WebKit (iPad) keeps the
+ * ruby as wide as the lyric and lets the chord run over the next chord (and
+ * ignores ruby-overhang:none). Measuring the rendered chords fixes both the
+ * same way. Layout-dependent, so it re-runs on resize, zoom and font load;
+ * each run first removes the space added by the previous one.
+ */
+export function spaceChords(container: HTMLElement): void {
+  container.querySelectorAll<HTMLElement>('[data-chord-gap]').forEach(el => {
+    el.style.marginRight = el.dataset.chordGap ?? ''
+    delete el.dataset.chordGap
+  })
+  // Neither engine reports a chord's real width: WebKit stretches the <rt> box
+  // across the lyric below it, Chromium stretches the rt's last text run the
+  // same way. So each distinct chord is measured once in a hidden span with the
+  // rt's classes (`.chord` styles match `ruby rt`), and placed at the left edge
+  // of its rt's first text run — with ruby-align:start that edge is exact.
+  const measurer = document.createElement('span')
+  measurer.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden;white-space:nowrap'
+  container.appendChild(measurer)
+  const widths = new Map<string, number>()
+  const range = document.createRange()
+  const chordBox = (rt: HTMLElement) => {
+    const key = `${rt.className}|${rt.innerHTML}`
+    let width = widths.get(key)
+    if (width === undefined) {
+      measurer.className = rt.className
+      measurer.innerHTML = rt.innerHTML
+      width = measurer.getBoundingClientRect().width
+      widths.set(key, width)
+    }
+    range.selectNodeContents(rt)
+    const box = rt.getBoundingClientRect()
+    const left = range.getClientRects()[0]?.left ?? box.left
+    return { left, right: left + width, top: box.top, height: box.height, width }
+  }
+  try {
+    // Added space can re-wrap a line and bring two other chords together, so
+    // repeat until nothing touches (a couple of passes in practice).
+    for (let pass = 0; pass < 3; pass++) {
+      const fixes: Array<[el: HTMLElement, px: number]> = []
+      container.querySelectorAll<HTMLElement>('.row.lyric-row').forEach(row => {
+        const rts = Array.from(row.querySelectorAll<HTMLElement>(':scope > ruby > rt'))
+        let prev = rts[0] && chordBox(rts[0])
+        for (let i = 1; i < rts.length; i++) {
+          const cur = chordBox(rts[i])
+          const a = prev
+          prev = cur
+          if (!a?.width || !cur.width || !a.height) continue         // hidden (lyrics-only)
+          if (Math.abs(a.top - cur.top) > a.height / 2) continue    // next line
+          const gap = parseFloat(getComputedStyle(rts[i - 1]).fontSize) * CHORD_GAP_EM
+          const missing = a.right + gap - cur.left
+          if (missing <= 0.5) continue
+          // The space goes on whatever sits right before the next chord's ruby:
+          // the previous ruby or the plain lyric text following it.
+          let before = rts[i].parentElement?.previousElementSibling as HTMLElement | null
+          while (before?.tagName === 'WBR') before = before.previousElementSibling as HTMLElement | null
+          if (before) fixes.push([before, parseFloat(getComputedStyle(before).marginRight) + missing])
+        }
+      })
+      if (fixes.length === 0) break
+      fixes.forEach(([el, px]) => {
+        if (el.dataset.chordGap === undefined) el.dataset.chordGap = el.style.marginRight
+        el.style.marginRight = `${px}px`
+      })
+    }
+  } finally {
+    measurer.remove()
+  }
+}
+
 /** Split a chord name into root + quality + bass. E.g. "Dsus4/A" → {root:"D", quality:"sus4", bass:"/A"}
  *  Parenthesized modifiers are normalised: "D(4)" → {root:"D", quality:"4", bass:""}
  */
@@ -96,6 +203,7 @@ export function SongRenderer({
   songKey,
   tempo,
 }: SongRendererProps) {
+  const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
 
   // Use module-level cache — cache hits are instant even after component remount
@@ -147,6 +255,34 @@ export function SongRenderer({
       anchor.prepend(createBadge(letter, count))
     }
 
+    // chordsheetjs splits a single {start_of_verse:}/{end_of_verse} section into
+    // multiple sibling .paragraph elements wherever the source has a blank line
+    // (e.g. between chorus stanzas), but only the first paragraph carries the
+    // h3.label — and a comment/repeat directive placed right after {end_of_part}
+    // (no blank line before it) merges straight into the last content paragraph.
+    // So the chorus bar can't simply stop at a paragraph boundary: it has to walk
+    // row-by-row across paragraphs and stop at the first row that starts a new
+    // section (h3.label) or isn't sung content (.comment — repeat markers,
+    // performance notes), which is the real end of the section.
+    function nextRow(row: HTMLElement): HTMLElement | null {
+      const sib = row.nextElementSibling
+      if (sib?.classList.contains('row')) return sib as HTMLElement
+      const para = row.closest<HTMLElement>('.paragraph')
+      const nextPara = para?.nextElementSibling
+      if (nextPara?.classList.contains('paragraph')) {
+        return nextPara.querySelector<HTMLElement>(':scope > .row')
+      }
+      return null
+    }
+
+    function markChorusRows(fromRow: HTMLElement): void {
+      let row: HTMLElement | null = nextRow(fromRow)
+      while (row && !row.querySelector('h3.label') && !row.querySelector('.comment')) {
+        row.classList.add('chorus-section')
+        row = nextRow(row)
+      }
+    }
+
     // ── Process each paragraph in document order ──────────────────────────────
     container.querySelectorAll<HTMLElement>('.paragraph').forEach(para => {
 
@@ -167,12 +303,7 @@ export function SongRenderer({
               const labelRow = labelEl.closest<HTMLElement>('.row')
               if (labelRow) {
                 labelRow.classList.add('chorus-section')
-                let sib = labelRow.nextElementSibling
-                while (sib?.classList.contains('row')) {
-                  if (sib.querySelector('h3.label')) break
-                  sib.classList.add('chorus-section')
-                  sib = sib.nextElementSibling
-                }
+                markChorusRows(labelRow)
               }
             }
           }
@@ -211,6 +342,11 @@ export function SongRenderer({
 
       if (isChorusLabel(chordText)) {
         para.classList.add('chorus-section')
+        // Whole first paragraph is already covered by the class above; only
+        // extend row-by-row from here into any continuation paragraphs.
+        const rows = para.querySelectorAll<HTMLElement>(':scope > .row')
+        const lastRow = rows[rows.length - 1]
+        if (lastRow) markChorusRows(lastRow)
       }
     })
 
@@ -276,48 +412,6 @@ export function SongRenderer({
       }
     })
 
-    // ── Word-boundary repair: move word-prefix into the chord column ─────────
-    // After empty-chord merging, a mid-word chord like Me[F]nschen still leaves:
-    //   col_i   = (chord="" | lyrics="Wo die Me")
-    //   col_i+1 = (chord=F  | lyrics="nschen zu Ihm flehn...")
-    // Moving "Me" into col_i+1 gives col_i "Wo die " (ends with space, wraps
-    // freely) and col_i+1 the full word "Menschen…".  This prevents the
-    // two-sub-column layout that halved the usable width.
-    container.querySelectorAll<HTMLElement>('.row').forEach(row => {
-      if (row.classList.contains('section-header-row')) return
-      let i = 0
-      while (true) {
-        const cols = Array.from(row.querySelectorAll<HTMLElement>(':scope > .column'))
-        if (i >= cols.length - 1) break
-        const prevLyricsEl = cols[i].querySelector('.lyrics')
-        const nextLyricsEl = cols[i + 1].querySelector('.lyrics')
-        if (!prevLyricsEl || !nextLyricsEl) { i++; continue }
-        const prevLyrics = prevLyricsEl.textContent ?? ''
-        const nextLyrics = nextLyricsEl.textContent ?? ''
-        const prevChordEl = cols[i].querySelector('.chord')
-        const prevChordEmpty = !prevChordEl || prevChordEl.textContent?.trim() === ''
-        const isMidWord = prevChordEmpty   // only repair chordsheetjs auto-splits (empty-chord cols)
-          && prevLyrics.length > 0
-          && !prevLyrics.endsWith(' ')
-          && !nextLyrics.startsWith(' ')
-          && nextLyrics.length > 0
-        if (isMidWord) {
-          const lastSpace = prevLyrics.lastIndexOf(' ')
-          const wordStart = lastSpace === -1 ? prevLyrics : prevLyrics.slice(lastSpace + 1)
-          const prefix    = lastSpace === -1 ? ''         : prevLyrics.slice(0, lastSpace + 1)
-          nextLyricsEl.textContent = wordStart + nextLyrics
-          prevLyricsEl.textContent = prefix
-          if (!prefix && prevChordEmpty) {
-            cols[i].remove()
-          } else {
-            i++
-          }
-        } else {
-          i++
-        }
-      }
-    })
-
     // ── Convert columns to native <ruby> elements for inline text flow ────────
     // CSS flex columns force sub-column splitting on narrow screens.  Native
     // <ruby> elements flow inline in the block row so lyrics from different
@@ -328,11 +422,16 @@ export function SongRenderer({
     // Safari/WebKit treats display:ruby as an atomic inline box — adjacent ruby
     // elements have no break opportunity between them and lines overflow into
     // the next CSS column.  We insert a <wbr> (word-break opportunity) after
-    // each ruby (except the last in the row) so the browser can wrap the line
-    // at chord-position boundaries when the column width is exceeded.
+    // each chord position (except the last in the row) so the browser can wrap
+    // the line at chord-position boundaries when the column width is exceeded
+    // (except where the chord sits inside a word, which must not break).
+    // Text inside a ruby can't wrap either, so each ruby's base holds only the
+    // first word(s) of its lyric run; the rest follows as plain, wrappable text
+    // (see splitRubyBase).
     container.querySelectorAll<HTMLElement>('.row').forEach(row => {
       if (row.classList.contains('section-header-row')) return
       const cols = Array.from(row.querySelectorAll<HTMLElement>(':scope > .column'))
+      if (cols.length > 0) row.classList.add('lyric-row')   // see .lyric-row in index.css
       // Chord-only rows (e.g. an instrumental "[Em] [D] [Cmaj7]" line) have no
       // lyrics at all -- chordsheetjs drops the spaces between brackets, leaving
       // every column's lyrics empty. Browsers size a ruby's box to fit the wider
@@ -345,8 +444,9 @@ export function SongRenderer({
       cols.forEach((col, idx) => {
         const chordEl  = col.querySelector('.chord')
         const lyricsEl = col.querySelector('.lyrics')
+        const [base, rest] = splitRubyBase(lyricsEl?.textContent ?? '', chordEl?.textContent?.trim() ?? '')
         const ruby = document.createElement('ruby')
-        ruby.appendChild(document.createTextNode(lyricsEl?.textContent ?? ''))
+        ruby.appendChild(document.createTextNode(base))
         const rt = document.createElement('rt')
         rt.className = 'chord'
         if (chordEl) {
@@ -358,8 +458,20 @@ export function SongRenderer({
           ruby.style.marginRight = '0.75em'
         }
         col.replaceWith(ruby)
-        if (idx < cols.length - 1) {
-          ruby.insertAdjacentElement('afterend', document.createElement('wbr'))
+        let last: ChildNode = ruby
+        if (rest) {
+          const span = document.createElement('span')
+          span.className = 'lyric-rest'
+          span.textContent = rest
+          ruby.after(span)
+          last = span
+        }
+        // No break opportunity where a chord sits inside a word
+        // ("[A]Herrlich[D]keit"): the two runs must stay on one line.
+        const nextLyrics = cols[idx + 1]?.querySelector('.lyrics')?.textContent ?? ''
+        const midWord = /\S$/.test(base + rest) && /^\S/.test(nextLyrics)
+        if (idx < cols.length - 1 && !midWord) {
+          last.after(document.createElement('wbr'))
         }
       })
     })
@@ -394,7 +506,7 @@ export function SongRenderer({
     // The preprocessor converts {inline: | [C] / / / |} to a {comment:} line
     // with chord names wrapped in «guillemet» markers. We expand those into
     // chord-styled <span>s so everything sits on the same baseline as | and /.
-    const originalKey = extractMeta(content).key || ''
+    const originalKey = spellingKey(content)
     container.querySelectorAll<HTMLElement>('.comment').forEach(commentEl => {
       const text = commentEl.textContent ?? ''
       if (!text.includes('«')) return
@@ -437,20 +549,50 @@ export function SongRenderer({
     }
   }, [html, songKey, tempo, transposeOffset])
 
+  // ── Chord spacing (layout-dependent — see spaceChords) ─────────────────────
+  // Runs after the DOM pass above (effects run in declaration order) and again
+  // whenever the layout can change: zoom, columns, lyrics-only, container width
+  // and the web fonts finishing loading (chord widths change with the font).
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    let frame = 0
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => spaceChords(container))
+    }
+    spaceChords(container)
+    let cancelled = false
+    document.fonts?.ready.then(() => { if (!cancelled) schedule() })
+    let lastWidth = container.clientWidth
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      // Only width changes re-wrap lines; the height changes with our own spacing.
+      if (container.clientWidth === lastWidth) return
+      lastWidth = container.clientWidth
+      schedule()
+    })
+    observer?.observe(container)
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+      observer?.disconnect()
+    }
+  }, [html, songKey, tempo, transposeOffset, fontScale, columns, lyricsOnly, pageFlip])
+
   return (
     <>
     {errors && errors.length > 0 && (
       <div className="mx-4 mt-3 mb-1 bg-red-900/20 border border-red-700/40 rounded-lg overflow-hidden text-sm">
         <div className="flex items-center gap-2 px-3 py-2 bg-red-900/30 text-red-300 font-medium">
           <AlertTriangle size={14} />
-          {errors.length} parse {errors.length === 1 ? 'error' : 'errors'}
+          {t('lint.errorCount', { count: errors.length })}
         </div>
         <ul className="divide-y divide-red-900/20">
           {errors.map((err, i) => (
             <li key={i} className="flex items-start gap-3 px-3 py-2">
-              <span className="text-red-400 font-mono text-xs shrink-0 mt-0.5">Line {err.line}</span>
+              <span className="text-red-400 font-mono text-xs shrink-0 mt-0.5">{t('lint.line', { line: err.line })}</span>
               <div className="flex-1 min-w-0">
-                <div className="text-red-200 text-xs">{err.message}</div>
+                <div className="text-red-200 text-xs">{t(`lint.${err.code}`)}</div>
                 <div className="text-red-400/70 font-mono text-xs truncate mt-0.5">{err.text}</div>
               </div>
               {onJumpToLine && (
@@ -458,7 +600,7 @@ export function SongRenderer({
                   onClick={() => onJumpToLine(err.line)}
                   className="shrink-0 text-xs text-chord hover:text-chord/80 transition-colors mt-0.5"
                 >
-                  Fix →
+                  {t('lint.fix')}
                 </button>
               )}
             </li>

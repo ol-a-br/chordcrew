@@ -72,7 +72,7 @@ export default defineConfig({
     alias: { '@': '/src' }
   },
   test: {
-    environment: 'node',
-    include: ['src/**/*.test.ts'],
+    environment: 'jsdom',
+    include: ['src/**/*.test.ts', 'functions/src/**/*.test.ts'],
   },
 })
