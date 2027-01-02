@@ -49,6 +49,9 @@ updates:
     ignore:
       - dependency-name: "firebase"
         update-types: ["version-update:semver-major"]
+      # Each major needs the matching firebase major (6 → firebase 13): update both together
+      - dependency-name: "@firebase/rules-unit-testing"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "react"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react-dom"
