@@ -110,6 +110,7 @@ src/
   utils/safeUrl.ts                # {url} directive → http(s) link or nothing; use for any link built from song text
   sync/
     firestoreSync.ts              # uploadPending, downloadPersonal, downloadTeams, syncNow
+    syncSteps.ts                  # SyncSteps: times each step of a sync, renews the App Check token
     teamDeletion.ts               # deleteTeamEverywhere (owner) + applyTeamDeletions (every device, each sync)
     SyncContext.tsx                # SyncProvider — status, pendingCount, lastSync, syncNow
   components/

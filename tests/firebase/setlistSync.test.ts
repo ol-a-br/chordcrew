@@ -8,7 +8,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { testUser, cleanupUsers, type TestUser } from './helpers'
-import { device, uid, setlist, item, createTeam } from './devices'
+import { device, uid, setlist, item, book, song, createTeam } from './devices'
 import type { Team } from '@/types'
 
 let owner: TestUser
@@ -197,5 +197,111 @@ describe('setlist sync between devices', () => {
     expect(await ipad.db.setlists.get(later.id)).toMatchObject({ name: 'Later from laptop' })
     expect(await ipad.db.setlists.get(fromLaptop.id)).toMatchObject({ name: 'From laptop' })
     expect(await ipad.db.syncStates.get(`setlist:${stuck.id}`)).toMatchObject({ status: 'pending' })
+  })
+
+  it('slots removed or changed on one device are removed or changed on the other', async () => {
+    const laptop = await device(owner, 'owner@example.com')
+    const ipad = await device(owner, 'owner@example.com')
+    const s = setlist(owner.uid)
+    const [kept, removed] = [item(s.id, 0), item(s.id, 1)]
+    await laptop.db.setlists.add(s)
+    await laptop.db.setlistItems.bulkAdd([kept, removed])
+    await laptop.markPending('setlist', s.id)
+    await laptop.sync()
+    await ipad.sync()
+
+    await laptop.db.setlistItems.delete(removed.id)
+    await laptop.db.setlistItems.update(kept.id, { transposeOffset: 2 })
+    await laptop.db.setlists.update(s.id, { updatedAt: Date.now() + 10 })
+    await laptop.markPending('setlist', s.id)
+    await laptop.sync()
+    await ipad.sync()
+    expect(await ipad.db.setlistItems.where('setlistId').equals(s.id).toArray()).toEqual([{ ...kept, transposeOffset: 2 }])
+  })
+
+  it('a setlist, book and song deleted on one device disappear from the other', async () => {
+    const laptop = await device(owner, 'owner@example.com')
+    const ipad = await device(owner, 'owner@example.com')
+    const b = book(owner.uid)
+    const sg = song(b.id)
+    const s = setlist(owner.uid)
+    await laptop.db.books.add(b)
+    await laptop.db.songs.add(sg)
+    await laptop.db.setlists.add(s)
+    await laptop.db.setlistItems.add(item(s.id, 0, sg.id))
+    for (const [type, id] of [['book', b.id], ['song', sg.id], ['setlist', s.id]] as const) await laptop.markPending(type, id)
+    await laptop.sync()
+    await ipad.sync()
+    expect(await ipad.db.songs.get(sg.id)).toBeTruthy()
+
+    await laptop.markDeleted('book', b.id, [`users/${owner.uid}/books/${b.id}`])
+    await laptop.markDeleted('song', sg.id, [`users/${owner.uid}/songs/${sg.id}`])
+    await laptop.markDeleted('setlist', s.id, [`users/${owner.uid}/setlists/${s.id}`])
+    await laptop.sync()
+    await ipad.sync()
+    expect(await ipad.db.books.get(b.id)).toBeUndefined()
+    expect(await ipad.db.songs.get(sg.id)).toBeUndefined()
+    expect(await ipad.db.setlists.get(s.id)).toBeUndefined()
+    expect(await ipad.db.setlistItems.where('setlistId').equals(s.id).count()).toBe(0)
+    expect(await ipad.db.syncStates.bulkGet([`book:${b.id}`, `song:${sg.id}`, `setlist:${s.id}`])).toEqual([undefined, undefined, undefined])
+  })
+
+  it('an edit made while a sync is running is not overwritten by it', async () => {
+    const laptop = await device(owner, 'owner@example.com')
+    const s = setlist(owner.uid)
+    await laptop.db.setlists.add(s)
+    await laptop.db.setlistItems.add(item(s.id, 0))
+    await laptop.markPending('setlist', s.id)
+    await laptop.sync()
+
+    let edit = async () => {}
+    const ipad = await device(owner, 'owner@example.com', {
+      beforeDownload: async path => { if (path.endsWith('/setlistItems')) await edit() },
+    })
+    await ipad.sync()
+    const added = item(s.id, 1)
+    edit = async () => {
+      edit = async () => {}
+      await ipad.db.setlistItems.add(added)
+      await ipad.db.setlists.update(s.id, { name: 'Edited', updatedAt: Date.now() + 10 })
+      await ipad.markPending('setlist', s.id)
+    }
+    await ipad.sync()
+    expect(await ipad.db.setlists.get(s.id)).toMatchObject({ name: 'Edited' })
+    expect(await ipad.db.setlistItems.get(added.id)).toBeTruthy()
+
+    await ipad.sync()
+    await laptop.sync()
+    expect(await laptop.db.setlistItems.get(added.id)).toBeTruthy()
+  })
+
+  it('a sync without changes writes nothing on the device, and keeps what was opened last', async () => {
+    const laptop = await device(owner, 'owner@example.com')
+    const team = await createTeam(laptop, owner)
+    for (const sharedTeamId of [undefined, team.id]) {
+      const b = book(owner.uid, { sharedTeamId })
+      const sg = song(b.id)
+      const s = setlist(owner.uid, { sharedTeamId })
+      await laptop.db.books.add(b)
+      await laptop.db.songs.add(sg)
+      await laptop.db.setlists.add(s)
+      await laptop.db.setlistItems.bulkAdd([item(s.id, 0, sg.id), item(s.id, 1, sg.id)])
+      for (const [type, id] of [['book', b.id], ['song', sg.id], ['setlist', s.id]] as const) await laptop.markPending(type, id)
+    }
+    await laptop.sync()
+    const ipad = await device(owner, 'owner@example.com')
+    await ipad.sync()
+    await ipad.db.setlists.toCollection().modify({ accessedAt: 12345 })  // opened on this device
+
+    const { default: Dexie } = await import('dexie')
+    const written = new Set<string>()
+    // Keys look like "idb://ChordCrewDB/setlists/"; an empty batch is reported with an empty range (d = 0)
+    const record = (parts: object) => Object.entries(parts as Record<string, { d: number }>)
+      .forEach(([key, range]) => { if (range.d > 0) written.add(key.split('/')[3]) })
+    Dexie.on('storagemutated', record)
+    await ipad.sync()
+    Dexie.on.storagemutated.unsubscribe(record)
+    expect([...written]).toEqual([])
+    expect((await ipad.db.setlists.toArray()).every(s => s.accessedAt === 12345)).toBe(true)
   })
 })

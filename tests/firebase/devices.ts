@@ -42,6 +42,8 @@ export interface DeviceOptions {
   appCheck?: AppCheckResult
   /** Paths whose single reads the server refuses with "permission denied" at the moment */
   refuses?: (path: string) => boolean
+  /** Runs before a whole collection is downloaded, e.g. to edit something while a sync is running */
+  beforeDownload?: (path: string) => Promise<void>
 }
 
 /** A new device signed in as `user`: empty IndexedDB, own module instances. */
@@ -67,6 +69,10 @@ export async function device(user: TestUser, email: string, options: DeviceOptio
       getDoc: (ref: Parameters<typeof real.getDoc>[0]) => options.refuses?.(ref.path)
         ? Promise.reject(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }))
         : real.getDoc(ref),
+      getDocs: async (q: Parameters<typeof real.getDocs>[0]) => {
+        if (q.type === 'collection') await options.beforeDownload?.((q as unknown as { path: string }).path)
+        return real.getDocs(q)
+      },
     }
   })
   const dbModule = await import('@/db')

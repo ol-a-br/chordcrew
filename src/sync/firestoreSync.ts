@@ -22,7 +22,7 @@
 
 import {
   collection, doc, setDoc, getDocs, getDoc, deleteDoc,
-  query, where, limit,
+  query, where, limit, type DocumentReference,
 } from 'firebase/firestore'
 import { firestore } from '@/firebase'
 import { ensureAppCheck, type AppCheckResult } from '@/firebase/appCheckToken'
@@ -32,6 +32,8 @@ import i18n from '@/i18n'
 import { withAccessFields, withHashedTokens, canEditTeamContent } from '@/utils/teamAccess'
 import { normalizeSong } from '@/utils/songMeta'
 import { logDiag } from '@/utils/diagLog'
+import { sameData } from '@/utils/sameData'
+import { SyncSteps } from './syncSteps'
 import { applyTeamDeletions } from './teamDeletion'
 import type { Book, Song, Setlist, SetlistItem, Team, SongNote, SyncState } from '@/types'
 
@@ -152,15 +154,15 @@ async function hasLeft(coll: 'songs' | 'setlists', id: string, localTeam: string
 }
 
 /** Drop slots that reuse the id of a slot in another local setlist. */
-async function ownSlots(setlistId: string, items: SetlistItem[]): Promise<SetlistItem[]> {
+async function ownSlots(items: SetlistItem[]): Promise<SetlistItem[]> {
   const local = await db.setlistItems.bulkGet(items.map(i => i.id))
-  return items.filter((_, i) => !local[i] || local[i]!.setlistId === setlistId)
+  return items.filter((item, i) => !local[i] || local[i]!.setlistId === item.setlistId)
 }
 
 /** Replace a setlist's local slots with the ones stored under `base`. */
 async function pullSetlistItems(setlistId: string, base: string): Promise<void> {
   const snap = await getDocs(query(collection(firestore!, base, 'setlistItems'), where('setlistId', '==', setlistId)))
-  const remote = await ownSlots(setlistId, snap.docs.filter(d => d.data().id === d.id).map(d => d.data() as SetlistItem))
+  const remote = await ownSlots(snap.docs.filter(d => d.data().id === d.id).map(d => d.data() as SetlistItem))
   await db.transaction('rw', db.setlistItems, async () => {
     await db.setlistItems.where('setlistId').equals(setlistId).delete()
     if (remote.length > 0) await db.setlistItems.bulkPut(remote)
@@ -359,6 +361,49 @@ async function uploadPending(userId: string, access: TeamAccess): Promise<string
 
 // ─── Download ─────────────────────────────────────────────────────────────────
 
+// Downloads are compared and saved in bulk, and only what changed is written:
+// every single write makes the open pages reload their lists. With one write
+// per record, a sync without changes took 30 times as long in WebKit while the
+// setlist page was open. Each save is one transaction that checks the sync
+// states itself, so an edit made while the download ran is never overwritten.
+// (No network calls inside: IndexedDB would close the transaction.)
+
+/** Changed or deleted on this device and not uploaded yet: a download must not touch it. */
+const isQueued = (state: SyncState | undefined) => state?.status === 'pending' || state?.status === 'deleted'
+
+/**
+ * Save downloaded setlists together with their slots, honouring slots that were
+ * removed elsewhere. A setlist with a local change that isn't uploaded yet is
+ * skipped with its slots. `items` may contain slots of other setlists.
+ */
+async function storeSetlists(setlists: Setlist[], items: SetlistItem[]): Promise<void> {
+  if (setlists.length === 0) return
+  await db.transaction('rw', db.setlists, db.setlistItems, db.syncStates, async () => {
+    const local = await db.setlists.bulkGet(setlists.map(s => s.id))
+    const states = await db.syncStates.bulkGet(setlists.map(s => `setlist:${s.id}`))
+    const stored = new Set(setlists.filter((_, i) => !isQueued(states[i])).map(s => s.id))
+
+    await db.setlists.bulkPut(setlists
+      // accessedAt ("recently opened") belongs to this device
+      .map((s, i) => local[i]?.accessedAt ? { ...s, accessedAt: local[i]!.accessedAt } : s)
+      .filter((s, i) => stored.has(s.id) && !sameData(s, local[i])))
+    // Marks them as known to the cloud, see queueUnsyncedSetlists
+    await db.syncStates.bulkPut(setlists
+      .filter((s, i) => stored.has(s.id) && states[i]?.status !== 'clean')
+      .map(s => ({
+        id: `setlist:${s.id}`, entityType: 'setlist' as const, entityId: s.id,
+        localVersion: 1, syncedVersion: 1, status: 'clean' as const, updatedAt: Date.now(),
+      })))
+
+    const remoteItems = items.filter(i => stored.has(i.setlistId))
+    const remoteIds = new Set(remoteItems.map(i => i.id))
+    const localItems = new Map((await db.setlistItems.toArray()).map(i => [i.id, i]))
+    await db.setlistItems.bulkDelete([...localItems.values()]
+      .filter(i => stored.has(i.setlistId) && !remoteIds.has(i.id)).map(i => i.id))
+    await db.setlistItems.bulkPut(remoteItems.filter(i => !sameData(i, localItems.get(i.id))))
+  })
+}
+
 const DELETION_LOG_TTL = 90 * 24 * 60 * 60 * 1000  // 90 days
 
 // Read a deletion log collection, apply removals locally, prune expired records.
@@ -380,161 +425,141 @@ async function applyDeletionLog(collectionPath: string, teamId?: string): Promis
     const team = bookTeams.get(song.bookId)
     return team === undefined ? !loggedBooks.has(song.bookId) : team !== teamId
   }
-  for (const snap of snaps.docs) {
-    const { entityId, entityType, deletedAt } =
-      snap.data() as { entityId: string; entityType: string; deletedAt: number }
-    deleted.set(entityId, deletedAt)
-    if (entityType === 'song') {
-      const syncState = await db.syncStates.get(`song:${entityId}`)
-      if (syncState?.status === 'pending') continue  // local unsaved edit wins
-      const local = await db.songs.get(entityId)
-      if (songIsForeign(local)) continue
-      if (local && local.updatedAt > deletedAt) continue  // newer local version wins
-      await db.songs.delete(entityId).catch(() => {})
-      await db.syncStates.delete(`song:${entityId}`).catch(() => {})
+  const entries = snaps.docs.map(snap => ({
+    ref: snap.ref, ...snap.data() as { entityId: string; entityType: string; deletedAt: number },
+  }))
+  const idsOf = (type: string) => entries.filter(e => e.entityType === type).map(e => e.entityId)
+  const expired: DocumentReference[] = []
+
+  await db.transaction('rw', db.books, db.songs, db.setlists, db.setlistItems, db.syncStates, async () => {
+    const byId = <T extends { id: string }>(rows: (T | undefined)[]) =>
+      new Map(rows.flatMap(row => row ? [[row.id, row] as const] : []))
+    const songs = byId(await db.songs.bulkGet(idsOf('song')))
+    const books = byId(await db.books.bulkGet(idsOf('book')))
+    const setlists = byId(await db.setlists.bulkGet(idsOf('setlist')))
+    const states = byId(await db.syncStates.bulkGet(entries.map(e => `${e.entityType}:${e.entityId}`)))
+    const remove = { song: [] as string[], book: [] as string[], setlist: [] as string[] }
+
+    for (const { ref, entityId, entityType, deletedAt } of entries) {
+      deleted.set(entityId, deletedAt)
+      if (entityType === 'song' || entityType === 'book' || entityType === 'setlist') {
+        if (states.get(`${entityType}:${entityId}`)?.status === 'pending') continue  // local unsaved edit wins
+        const local = { song: songs, book: books, setlist: setlists }[entityType].get(entityId)
+        const foreign = entityType === 'song' ? songIsForeign(songs.get(entityId))
+          : !!teamId && (entityType === 'book' ? books : setlists).get(entityId)?.sharedTeamId !== teamId
+        if (foreign) continue
+        if (local && local.updatedAt > deletedAt) continue  // newer local version wins
+        remove[entityType].push(entityId)
+      }
+      if (Date.now() - deletedAt > DELETION_LOG_TTL) expired.push(ref)
     }
-    if (entityType === 'book') {
-      const syncState = await db.syncStates.get(`book:${entityId}`)
-      if (syncState?.status === 'pending') continue  // local unsaved edit wins
-      const local = await db.books.get(entityId)
-      if (teamId && local?.sharedTeamId !== teamId) continue
-      if (local && local.updatedAt > deletedAt) continue  // newer local version wins
-      await db.books.delete(entityId).catch(() => {})
-      await db.syncStates.delete(`book:${entityId}`).catch(() => {})
-    }
-    if (entityType === 'setlist') {
-      const syncState = await db.syncStates.get(`setlist:${entityId}`)
-      if (syncState?.status === 'pending') continue  // local unsaved edit wins
-      const local = await db.setlists.get(entityId)
-      if (teamId && local?.sharedTeamId !== teamId) continue
-      if (local && local.updatedAt > deletedAt) continue  // newer local version wins
-      await db.setlistItems.where('setlistId').equals(entityId).delete().catch(() => {})
-      await db.setlists.delete(entityId).catch(() => {})
-      await db.syncStates.delete(`setlist:${entityId}`).catch(() => {})
-    }
-    if (Date.now() - deletedAt > DELETION_LOG_TTL) {
-      await deleteDoc(snap.ref).catch(() => {})
-    }
-  }
+
+    // Most entries were applied by an earlier sync: delete only what is still here
+    await db.songs.bulkDelete(remove.song.filter(id => songs.has(id)))
+    await db.books.bulkDelete(remove.book.filter(id => books.has(id)))
+    await db.setlists.bulkDelete(remove.setlist.filter(id => setlists.has(id)))
+    await db.setlistItems.bulkDelete(
+      await db.setlistItems.where('setlistId').anyOf(remove.setlist).primaryKeys() as string[])
+    await db.syncStates.bulkDelete(
+      Object.entries(remove).flatMap(([type, ids]) => ids.map(id => `${type}:${id}`)).filter(id => states.has(id)))
+  })
+
+  await Promise.all(expired.map(ref => deleteDoc(ref).catch(() => {})))
   return deleted
 }
 
-async function downloadPersonal(userId: string, access: TeamAccess): Promise<Set<string>> {
+async function downloadPersonal(userId: string, access: TeamAccess, steps: SyncSteps): Promise<Set<string>> {
+  const load = async <T>(coll: string): Promise<T[]> => {
+    await steps.begin('personal load')
+    return (await getDocs(collection(firestore!, 'users', userId, coll))).docs.map(snap => snap.data() as T)
+  }
+
   // Books — return discovered team IDs so downloadTeams can sync them even on
   // a fresh device where local Dexie has no teams yet.
   //
-  // Books and setlists are always written from Firestore regardless of local
-  // updatedAt: they're small, upload always runs before download in syncNow,
-  // and the updatedAt guard caused stale local copies to survive indefinitely.
+  // Books and setlists are taken from Firestore regardless of local updatedAt:
+  // they're small, upload always runs before download in syncNow, and the
+  // updatedAt guard caused stale local copies to survive indefinitely.
   // The only exception: skip if a 'pending' syncState exists (local unsaved changes).
   const discoveredTeamIds = new Set<string>()
-  const remoteBooks = await getDocs(collection(firestore!, 'users', userId, 'books'))
-  for (const snap of remoteBooks.docs) {
-    const remote = snap.data() as Book
-    const syncState = await db.syncStates.get(`book:${remote.id}`)
-    if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
-    if (syncState?.status !== 'pending') {
-      await db.books.put(remote)
-    }
-    if (remote.sharedTeamId) discoveredTeamIds.add(remote.sharedTeamId)
-  }
+  const remoteBooks = await load<Book>('books')
+  await steps.begin('personal save')
+  await db.transaction('rw', db.books, db.syncStates, async () => {
+    const local = await db.books.bulkGet(remoteBooks.map(b => b.id))
+    const states = await db.syncStates.bulkGet(remoteBooks.map(b => `book:${b.id}`))
+    remoteBooks.forEach((b, i) => {
+      if (b.sharedTeamId && states[i]?.status !== 'deleted') discoveredTeamIds.add(b.sharedTeamId)
+    })
+    await db.books.bulkPut(remoteBooks.filter((b, i) => !isQueued(states[i]) && !sameData(b, local[i])))
+  })
 
   // Songs — skip if pending (uploadPending handles it) or deleted (tombstone, don't re-add)
-  // Local rows are read and written in bulk — one IndexedDB round trip per song
-  // made sync very slow on iPad Safari with several hundred songs.
-  const remoteSongs = (await getDocs(collection(firestore!, 'users', userId, 'songs')))
-    .docs.map(snap => snap.data() as Song)
-  const localSongs = await db.songs.bulkGet(remoteSongs.map(r => r.id))
-  const songStates = await db.syncStates.bulkGet(remoteSongs.map(r => `song:${r.id}`))
-  const songsToPut: Song[] = []
-  remoteSongs.forEach((remote, i) => {
-    const local = localSongs[i]
-    const syncState = songStates[i]
-    if (syncState?.status === 'pending') return
-    if (syncState?.status === 'deleted') return  // locally deleted — don't re-add
-    if (!local || remote.updatedAt > local.updatedAt) {
-      // Preserve device-local accessedAt when pulling remote content
-      songsToPut.push(stripUndefined(normalizeSong({ ...remote, accessedAt: local?.accessedAt ?? remote.accessedAt })))
-    }
+  const remoteSongs = await load<Song>('songs')
+  await steps.begin('personal save')
+  await db.transaction('rw', db.songs, db.syncStates, async () => {
+    const localSongs = await db.songs.bulkGet(remoteSongs.map(r => r.id))
+    const songStates = await db.syncStates.bulkGet(remoteSongs.map(r => `song:${r.id}`))
+    const songsToPut: Song[] = []
+    remoteSongs.forEach((remote, i) => {
+      const local = localSongs[i]
+      if (isQueued(songStates[i])) return
+      if (!local || remote.updatedAt > local.updatedAt) {
+        // Preserve device-local accessedAt when pulling remote content
+        songsToPut.push(stripUndefined(normalizeSong({ ...remote, accessedAt: local?.accessedAt ?? remote.accessedAt })))
+      }
+    })
+    await db.songs.bulkPut(songsToPut)
+    await db.syncStates.bulkPut(songsToPut.map(song => ({
+      id: `song:${song.id}`, entityType: 'song' as const, entityId: song.id,
+      localVersion: 1, syncedVersion: 1, status: 'clean' as const, updatedAt: Date.now(),
+    })))
   })
-  await db.songs.bulkPut(songsToPut)
-  await db.syncStates.bulkPut(songsToPut.map(song => ({
-    id: `song:${song.id}`, entityType: 'song' as const, entityId: song.id,
-    localVersion: 1, syncedVersion: 1, status: 'clean' as const, updatedAt: Date.now(),
-  })))
 
   // Setlists — same always-download approach as books
-  const downloadedSetlistIds = new Set<string>()
-  const remoteSetlists = await getDocs(collection(firestore!, 'users', userId, 'setlists'))
-  for (const snap of remoteSetlists.docs) {
-    const remote = snap.data() as Setlist
-    const syncState = await db.syncStates.get(`setlist:${remote.id}`)
-    if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
-    // Old personal copy of a setlist since moved into a team (left behind by
-    // app versions before removeStaleSetlistCopies): the team copy is newer.
-    // Remove it — a new device would take it for the real one (see hasLeft).
-    const local = await db.setlists.get(remote.id)
-    if (local?.sharedTeamId && !remote.sharedTeamId && local.updatedAt > remote.updatedAt) {
-      const teamBase = `teams/${local.sharedTeamId}`
-      try {
-        if ((await getDoc(doc(firestore!, teamBase, 'setlists', local.id))).exists()) {
-          await removeStaleSetlistCopies(local, teamBase, userId, access)
-        }
-      } catch (err) {
-        logDiag('sync', 'info', `Could not clean up old copy of moved setlist ${local.id}`, err)
+  const remoteSetlists = await load<Setlist>('setlists')
+  const remoteItems = await load<SetlistItem>('setlistItems')
+  await steps.begin('personal save')
+  // Old personal copy of a setlist since moved into a team (left behind by
+  // app versions before removeStaleSetlistCopies): the team copy is newer.
+  // Remove it — a new device would take it for the real one (see hasLeft).
+  const localSetlists = await db.setlists.bulkGet(remoteSetlists.map(s => s.id))
+  const moved = localSetlists.filter((local, i): local is Setlist =>
+    !!local?.sharedTeamId && !remoteSetlists[i].sharedTeamId && local.updatedAt > remoteSetlists[i].updatedAt)
+  const movedIds = new Set(moved.map(s => s.id))
+  await storeSetlists(remoteSetlists.filter(s => !movedIds.has(s.id)), remoteItems)
+  for (const local of moved) {
+    await steps.begin('moved setlists')
+    if ((await db.syncStates.get(`setlist:${local.id}`))?.status === 'deleted') continue
+    const teamBase = `teams/${local.sharedTeamId}`
+    try {
+      if ((await getDoc(doc(firestore!, teamBase, 'setlists', local.id))).exists()) {
+        await removeStaleSetlistCopies(local, teamBase, userId, access)
       }
-      continue
+    } catch (err) {
+      logDiag('sync', 'info', `Could not clean up old copy of moved setlist ${local.id}`, err)
     }
-    if (syncState?.status !== 'pending') {
-      await db.setlists.put(remote)
-      downloadedSetlistIds.add(remote.id)
-      await db.syncStates.put({
-        id: `setlist:${remote.id}`, entityType: 'setlist', entityId: remote.id,
-        localVersion: 1, syncedVersion: 1, status: 'clean', updatedAt: Date.now(),
-      })
-    }
-  }
-
-  // SetlistItems — reconcile per downloaded setlist so remote deletions are honoured.
-  // Pending setlists are skipped: their items are authoritative locally and will be
-  // uploaded (with deletions) in the next uploadPending pass.
-  const remoteItems = await getDocs(collection(firestore!, 'users', userId, 'setlistItems'))
-  const remoteItemsBySetlist = new Map<string, SetlistItem[]>()
-  for (const snap of remoteItems.docs) {
-    const item = snap.data() as SetlistItem
-    const bucket = remoteItemsBySetlist.get(item.setlistId) ?? []
-    bucket.push(item)
-    remoteItemsBySetlist.set(item.setlistId, bucket)
-  }
-  for (const setlistId of downloadedSetlistIds) {
-    const remoteForSetlist = remoteItemsBySetlist.get(setlistId) ?? []
-    const remoteIds = new Set(remoteForSetlist.map(i => i.id))
-    const localItems = await db.setlistItems.where('setlistId').equals(setlistId).toArray()
-    // Remove local items that no longer exist in Firestore
-    const toDelete = localItems.filter(i => !remoteIds.has(i.id)).map(i => i.id)
-    if (toDelete.length > 0) await db.setlistItems.bulkDelete(toDelete)
-    // Upsert all remote items
-    if (remoteForSetlist.length > 0) await db.setlistItems.bulkPut(remoteForSetlist)
   }
 
   // Notes — always download; they are user-private and small
-  const remoteNotes = await getDocs(collection(firestore!, 'users', userId, 'notes'))
-  for (const snap of remoteNotes.docs) {
-    const remote = snap.data() as SongNote
-    const local = await db.songNotes.get(remote.id)
-    if (!local || remote.updatedAt > local.updatedAt) {
-      await db.songNotes.put(remote)
-    }
-  }
+  const remoteNotes = await load<SongNote>('notes')
+  await steps.begin('personal save')
+  await db.transaction('rw', db.songNotes, async () => {
+    const local = await db.songNotes.bulkGet(remoteNotes.map(n => n.id))
+    await db.songNotes.bulkPut(remoteNotes.filter((n, i) => !local[i] || n.updatedAt > local[i]!.updatedAt))
+  })
 
   // Apply personal deletion log — propagate deletions made on other devices
+  await steps.begin('personal deletions')
   await applyDeletionLog(`users/${userId}/deletions`)
 
   return discoveredTeamIds
 }
 
 /** Download every team the user belongs to. Returns one message per team that failed; never throws. */
-async function downloadTeams(userId: string, userEmail: string, discoveredTeamIds: Set<string>): Promise<string[]> {
+async function downloadTeams(
+  userId: string, userEmail: string, discoveredTeamIds: Set<string>, steps: SyncSteps,
+): Promise<string[]> {
+  await steps.begin('team load')
   // Merge local known teams + teams discovered from personal books during downloadPersonal.
   // On a fresh device, localTeams is empty — discoveredTeamIds bridges that gap.
   const localTeams = await db.teams.toArray()
@@ -560,7 +585,7 @@ async function downloadTeams(userId: string, userEmail: string, discoveredTeamId
 
   for (const teamId of myTeamIds) {
     try {
-      await downloadTeam(teamId, userId)
+      await downloadTeam(teamId, userId, steps)
     } catch (err) {
       const name = (await db.teams.get(teamId))?.name ?? teamId
       if (confirmedMemberOf.has(teamId)) {
@@ -578,7 +603,13 @@ async function downloadTeams(userId: string, userEmail: string, discoveredTeamId
   return failures
 }
 
-async function downloadTeam(teamId: string, userId: string): Promise<void> {
+async function downloadTeam(teamId: string, userId: string, steps: SyncSteps): Promise<void> {
+  const load = async <T extends { id: string }>(coll: string): Promise<T[]> => {
+    await steps.begin('team load')
+    return teamRecords<T>(teamId, coll)
+  }
+
+  await steps.begin('team load')
   const teamSnap = await getDoc(doc(firestore!, 'teams', teamId))
   if (!teamSnap.exists()) return
 
@@ -600,29 +631,29 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
 
   // Apply the team deletion log first, so books/songs deleted by another member are
   // removed locally before the backfill below could push them back to the team space.
+  await steps.begin('team deletions')
   const teamDeletions = await applyDeletionLog(`teams/${teamId}/deletions`, teamId)
   const isDeleted = (b: Book) => b.updatedAt <= (teamDeletions.get(b.id) ?? -1)
   const ignored: string[] = []  // records that belong to other content (team isolation)
 
   // Team books — members who didn't create a team book only get it from here;
   // without it their team songs have a dangling bookId and show as "(unassigned)".
-  const remoteBookIds = new Set<string>()
-  for (const remote of await teamRecords<Book>(teamId, 'books')) {
-    remoteBookIds.add(remote.id)
-    // A copy re-uploaded after its deletion (by a device without this fix) — remove it
-    if (isDeleted(remote)) {
-      if (canEditTeamContent(remoteTeam, userId)) {
-        await deleteDoc(doc(firestore!, 'teams', teamId, 'books', remote.id)).catch(() => {})
-      }
-      continue
-    }
-    const syncState = await db.syncStates.get(`book:${remote.id}`)
-    if (syncState?.status === 'pending' || syncState?.status === 'deleted') continue
-    const local = await db.books.get(remote.id)
-    if (local && local.sharedTeamId !== teamId) { ignored.push(`book ${remote.id}`); continue }
-    if (!local || remote.updatedAt > local.updatedAt) {
-      await db.books.put(stripUndefined({ ...remote, sharedTeamId: teamId }))
-    }
+  const remoteBooks = await load<Book>('books')
+  const remoteBookIds = new Set(remoteBooks.map(b => b.id))
+  await steps.begin('team save')
+  await db.transaction('rw', db.books, db.syncStates, async () => {
+    const local = await db.books.bulkGet(remoteBooks.map(b => b.id))
+    const states = await db.syncStates.bulkGet(remoteBooks.map(b => `book:${b.id}`))
+    await db.books.bulkPut(remoteBooks.filter((remote, i) => {
+      if (isDeleted(remote) || isQueued(states[i])) return false
+      if (local[i] && local[i]!.sharedTeamId !== teamId) { ignored.push(`book ${remote.id}`); return false }
+      return !local[i] || remote.updatedAt > local[i]!.updatedAt
+    }).map(remote => stripUndefined({ ...remote, sharedTeamId: teamId })))
+  })
+  // Copies re-uploaded after their deletion (by a device without this fix) — remove them
+  if (canEditTeamContent(remoteTeam, userId)) {
+    await Promise.all(remoteBooks.filter(isDeleted).map(b =>
+      deleteDoc(doc(firestore!, 'teams', teamId, 'books', b.id)).catch(() => {})))
   }
   // Backfill: team books that only exist on an editor's device (never uploaded to
   // the team space) are pushed now, so other members get them on their next sync.
@@ -637,7 +668,8 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
   }
 
   // Team songs
-  const remoteTeamSongs = await teamRecords<Song>(teamId, 'songs')
+  const remoteTeamSongs = await load<Song>('songs')
+  await steps.begin('team save')
   const localTeamSongs = await db.songs.bulkGet(remoteTeamSongs.map(r => r.id))
   const teamSongStates = await db.syncStates.bulkGet(remoteTeamSongs.map(r => `song:${r.id}`))
   const locallyDeleted = (i: number) => teamSongStates[i]?.status === 'deleted'  // don't re-add
@@ -669,6 +701,7 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
     return hasLeft('songs', local.id, localTeam, userId)
   }
   const teamSongsToPut: Song[] = []
+  await steps.begin('team check')
   for (let i = 0; i < remoteTeamSongs.length; i++) {
     if (locallyDeleted(i)) continue
     const remote = remoteTeamSongs[i]
@@ -681,45 +714,32 @@ async function downloadTeam(teamId: string, userId: string): Promise<void> {
     }
     teamSongsToPut.push(normalizeSong(remote))
   }
+  await steps.begin('team save')
   await db.songs.bulkPut(teamSongsToPut)
 
   // Team setlists + items
-  const downloadedTeamSetlistIds = new Set<string>()
-  for (const remote of await teamRecords<Setlist>(teamId, 'setlists')) {
+  const remoteSetlists = await load<Setlist>('setlists')
+  const remoteItems = await load<SetlistItem>('setlistItems')
+  await steps.begin('team check')
+  const localSetlists = await db.setlists.bulkGet(remoteSetlists.map(s => s.id))
+  const setlistStates = await db.syncStates.bulkGet(remoteSetlists.map(s => `setlist:${s.id}`))
+  const setlistsToStore: Setlist[] = []
+  for (let i = 0; i < remoteSetlists.length; i++) {
+    const remote = remoteSetlists[i]
+    const local = localSetlists[i]
     if (remote.updatedAt <= (teamDeletions.get(remote.id) ?? -1)) continue  // deleted by a member
-    const local = await db.setlists.get(remote.id)
-    const syncState = await db.syncStates.get(`setlist:${remote.id}`)
-    if (syncState?.status === 'deleted') continue  // locally deleted — don't re-add
-    if (syncState?.status !== 'pending' && (!local || remote.updatedAt > local.updatedAt)) {
-      const localTeam = local?.sharedTeamId ?? null
-      if (local && localTeam !== teamId && !(await hasLeft('setlists', remote.id, localTeam, userId))) {
-        ignored.push(`setlist ${remote.id}`)
-        continue
-      }
-      await db.setlists.put({ ...remote, sharedTeamId: teamId })
-      downloadedTeamSetlistIds.add(remote.id)
-      // Same as personal setlists: a downloaded setlist is in sync. Without a
-      // state, queueUnsyncedSetlists would have to look it up in the cloud.
-      await db.syncStates.put({
-        id: `setlist:${remote.id}`, entityType: 'setlist', entityId: remote.id,
-        localVersion: 1, syncedVersion: 1, status: 'clean', updatedAt: Date.now(),
-      })
+    if (isQueued(setlistStates[i])) continue
+    if (local && !(remote.updatedAt > local.updatedAt)) continue
+    const localTeam = local?.sharedTeamId ?? null
+    if (local && localTeam !== teamId && !(await hasLeft('setlists', remote.id, localTeam, userId))) {
+      ignored.push(`setlist ${remote.id}`)
+      continue
     }
+    setlistsToStore.push({ ...remote, sharedTeamId: teamId })
   }
-  const teamItemsBySetlist = new Map<string, SetlistItem[]>()
-  for (const item of await teamRecords<SetlistItem>(teamId, 'setlistItems')) {
-    const bucket = teamItemsBySetlist.get(item.setlistId) ?? []
-    bucket.push(item)
-    teamItemsBySetlist.set(item.setlistId, bucket)
-  }
-  for (const sid of downloadedTeamSetlistIds) {
-    const remoteForSetlist = await ownSlots(sid, teamItemsBySetlist.get(sid) ?? [])
-    const remoteIds = new Set(remoteForSetlist.map(i => i.id))
-    const localItems = await db.setlistItems.where('setlistId').equals(sid).toArray()
-    const toDelete = localItems.filter(i => !remoteIds.has(i.id)).map(i => i.id)
-    if (toDelete.length > 0) await db.setlistItems.bulkDelete(toDelete)
-    if (remoteForSetlist.length > 0) await db.setlistItems.bulkPut(remoteForSetlist)
-  }
+  await steps.begin('team save')
+  const storedIds = new Set(setlistsToStore.map(s => s.id))
+  await storeSetlists(setlistsToStore, await ownSlots(remoteItems.filter(i => storedIds.has(i.setlistId))))
 
   if (ignored.length > 0) {
     logDiag('sync', 'warn',
@@ -848,39 +868,42 @@ async function repairOrphaned(userId: string): Promise<void> {
  */
 export async function syncNow(userId: string, userEmail: string): Promise<void> {
   if (!firestore) throw new Error('Firestore not configured')
-  const started = Date.now()
+  const steps = new SyncSteps()
   const pendingBefore = await db.syncStates.where('status').anyOf('pending', 'deleted').count()
   logDiag('sync', 'info', `Sync started (${pendingBefore} queued, online=${navigator.onLine})`)
   failureCodes.clear()
-  const appCheck = await ensureAppCheck()
-  if (!appCheck.ok) logDiag('sync', 'warn', 'Syncing without app verification', appCheck.code)
   const failures: string[] = []
   try {
     // Before any upload: changes to a team that was deleted meanwhile have nowhere to go
+    await steps.begin('deleted teams')
     await applyTeamDeletions(userId)
+    await steps.begin('repair')
     // One-time repair; if it fails it runs again next sync — never block the sync on it
     await repairOrphaned(userId).catch(err => {
       logDiag('sync', 'error', 'One-time repair of never-uploaded data failed', err)
       failures.push(i18n.t('sync.repairFailed', { reason: reasonOf(err) }))
     })
+    await steps.begin('queue check')
     const access = await loadTeamAccess(userId)
     await queueUnsyncedSetlists(userId, access)
+    await steps.begin('upload')
     failures.push(...await uploadPending(userId, access))
-    const discoveredTeamIds = await downloadPersonal(userId, access)
-    failures.push(...await downloadTeams(userId, userEmail, discoveredTeamIds))
+    const discoveredTeamIds = await downloadPersonal(userId, access, steps)
+    failures.push(...await downloadTeams(userId, userEmail, discoveredTeamIds, steps))
   } catch (err) {
     // Personal download or the setup steps failed — nothing more can be done
-    logDiag('sync', 'error', `Sync aborted after ${Date.now() - started} ms`, err)
+    logDiag('sync', 'info', 'Steps until the sync was aborted', steps.summary())
+    logDiag('sync', 'error', `Sync aborted after ${steps.elapsed()} ms`, err)
     failureCodes.add(codeOf(err))
-    reportSyncProblems(appCheck)
-    throw refusedByAppCheck(appCheck) ?? err
+    reportSyncProblems(steps.appCheck)
+    throw refusedByAppCheck(steps.appCheck) ?? err
   }
 
   const stillQueued = await db.syncStates.where('status').anyOf('pending', 'deleted').count()
   logDiag('sync', failures.length ? 'warn' : 'info',
-    `Sync finished in ${Date.now() - started} ms — ${failures.length} problem(s), ${stillQueued} still queued`)
-  reportSyncProblems(appCheck)
-  const refused = refusedByAppCheck(appCheck)
+    `Sync finished in ${steps.elapsed()} ms — ${failures.length} problem(s), ${stillQueued} still queued`, steps.summary())
+  reportSyncProblems(steps.appCheck)
+  const refused = refusedByAppCheck(steps.appCheck)
   if (refused) throw refused
   if (failures.length === 1) throw new Error(failures[0])
   if (failures.length > 1) throw new Error(i18n.t('sync.problems', { count: failures.length, first: failures[0] }))
