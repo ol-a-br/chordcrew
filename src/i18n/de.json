@@ -898,7 +898,7 @@
         "time": "Taktart",
         "ccli": "CCLI-Nummer (verlinkt zu SongSelect)",
         "copyright": "Copyright-Zeile",
-        "url": "Externer Link (YouTube usw.)",
+        "url": "Link zu einer Webseite (YouTube usw.)",
         "comment": "Kursive Kommentar-/Hinweiszeile",
         "part": "Abschnitt (chords.wiki-Erweiterung)"
       }
@@ -948,21 +948,23 @@
       "title": "Teams & gemeinsame Bibliotheken",
       "intro": "Mit Teams teilst du Songs und Setlisten mit deiner Worship-Band. Dafür ist eine Google-Anmeldung nötig.",
       "step1": "Gehe auf <b>Teams</b> und erstelle ein Team.",
-      "step2": "Lade Mitglieder über ihre Google-E-Mail-Adresse ein.",
-      "step3": "Sie nehmen die Einladung über das Banner oben auf dem Bildschirm an.",
+      "step2": "Lade Mitglieder ein: Teile einen <b>Einladungslink</b> (er gilt nur einmal, erstelle also einen pro Person) oder gib ihre Google-E-Mail-Adresse ein.",
+      "step3": "Der Link führt zur Schaltfläche <b>Team beitreten</b>. Wer per E-Mail-Adresse eingeladen wurde, sieht beim nächsten Öffnen von ChordCrew ein Banner oben auf dem Bildschirm.",
       "rolesTitle": "Rollen:",
-      "owner": "<b>Besitzer</b> — volle Verwaltung: einladen, entfernen, Rollen ändern, alles bearbeiten",
+      "owner": "<b>Besitzer</b> — volle Verwaltung: einladen, entfernen, Rollen ändern, alles bearbeiten, Team löschen",
       "contributor": "<b>Mitwirkender</b> — Songs / Setlisten anlegen und bearbeiten",
       "reader": "<b>Leser</b> — ansehen und transponieren; kein Bearbeiten",
-      "share": "Persönliche Songs teilen: Songs in der Bibliothek auswählen → <b>Organisieren → Kopieren nach / Verschieben nach</b> → Team."
+      "share": "Persönliche Songs teilen: Songs in der Bibliothek auswählen → <b>Organisieren → Kopieren nach / Verschieben nach</b> → Team.",
+      "delete": "<b>Ein Team löschen</b> (nur Besitzer, auf der Team-Seite) entfernt seine Songs und Setlisten endgültig für alle. Kopiere Songs, die du noch brauchst, vorher in ein persönliches Buch: Kopien und private Notizen bleiben erhalten. Von den Geräten der anderen Mitglieder verschwindet das Team bei deren nächstem Sync."
     },
     "sync": {
       "title": "Synchronisation & Backup",
       "intro": "Synchronisiert wird <b>nur von Hand</b> — tippe auf das Sync-Symbol in der Seitenleiste oder auf <b>Einstellungen → Jetzt synchronisieren</b>.",
       "green": "Grün — synchronisiert",
       "yellow": "Gelb — nicht synchronisierte Änderungen oder neue Daten verfügbar",
-      "red": "Rot — Sync-Fehler",
+      "red": "Rot — Sync-Fehler (den Grund zeigen die Einstellungen)",
       "grey": "Grau — offline",
+      "keepOpen": "Lass ChordCrew geöffnet, bis der Sync fertig ist. Du kannst dabei weiterarbeiten: Was du währenddessen änderst, bleibt erhalten und wird beim nächsten Sync hochgeladen.",
       "backup": "Backup deiner Bibliothek: Unter <b>Importieren → Bibliothek exportieren</b> lädst du eine chords.wiki-kompatible JSON-Datei herunter. Du kannst sie auf jedem Gerät wieder importieren."
     },
     "curation": {
@@ -989,6 +991,14 @@
       "syncGrey": {
         "problem": "Sync-Button ist ausgegraut",
         "solution": "Die App ist offline oder Firebase ist nicht konfiguriert. Für die Synchronisation braucht es eine Internetverbindung und ein gültiges Firebase-Projekt."
+      },
+      "syncFails": {
+        "problem": "Sync schlägt fehl oder dauert sehr lange",
+        "solution": "Schalte Inhaltsblocker und VPN aus oder nutze ein anderes Netz und synchronisiere dann erneut. Deine Änderungen bleiben auf diesem Gerät, bis sie hochgeladen sind. Passiert es wieder, tippe auf <b>Einstellungen → Diagnose → Protokoll kopieren</b> und schick das Protokoll mit deiner Fehlermeldung: Es zeigt, was fehlgeschlagen ist und wie lange jeder Schritt gedauert hat."
+      },
+      "oldVersion": {
+        "problem": "Auf einem Gerät läuft noch eine alte Version von ChordCrew",
+        "solution": "Öffne ChordCrew mit Internetverbindung, warte kurz, schließe die App ganz und öffne sie erneut. Neue Versionen werden im Hintergrund geladen und ab dem nächsten Start verwendet. Version und Datum stehen unter <b>Einstellungen → Über ChordCrew</b>."
       },
       "wakeLock": {
         "problem": "Bildschirm geht im Performance-Modus aus",

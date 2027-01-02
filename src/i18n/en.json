@@ -898,7 +898,7 @@
         "time": "Time signature",
         "ccli": "CCLI number (links to SongSelect)",
         "copyright": "Copyright line",
-        "url": "External link (YouTube, etc.)",
+        "url": "Link to a web page (YouTube, etc.)",
         "comment": "Italic comment/note line",
         "part": "Section (chords.wiki extension)"
       }
@@ -948,21 +948,23 @@
       "title": "Teams & Shared Libraries",
       "intro": "Teams let you share songs and setlists with your worship band. Requires Google Sign-In.",
       "step1": "Go to <b>Teams</b> and create a team.",
-      "step2": "Invite members by their Google email address.",
-      "step3": "They accept via the notification banner at the top of the screen.",
+      "step2": "Invite members: share an <b>invite link</b> (it works once, so create one per person) or enter their Google email address.",
+      "step3": "The link leads to a <b>Join team</b> button. Invited by email address, they see a banner at the top of the screen the next time they open ChordCrew.",
       "rolesTitle": "Roles:",
-      "owner": "<b>Owner</b> — full admin: invite, remove, change roles, edit everything",
+      "owner": "<b>Owner</b> — full admin: invite, remove, change roles, edit everything, delete the team",
       "contributor": "<b>Contributor</b> — add and edit songs / setlists",
       "reader": "<b>Reader</b> — view and transpose; cannot edit",
-      "share": "To share your personal songs: select songs in Library → <b>Organize → Copy/Move to team</b>."
+      "share": "To share your personal songs: select songs in Library → <b>Organize → Copy/Move to team</b>.",
+      "delete": "<b>Deleting a team</b> (owner only, on the team page) permanently removes its songs and setlists for everyone. Copy songs you still need to a personal book first: copies and private notes stay. On the other members' devices the team disappears at their next sync."
     },
     "sync": {
       "title": "Sync & Backup",
       "intro": "Sync is <b>manual only</b> — tap the sync badge in the sidebar or <b>Settings → Sync Now</b>.",
       "green": "Green — synced",
       "yellow": "Yellow — unsynced changes or updates available",
-      "red": "Red — sync error",
+      "red": "Red — sync error (Settings shows the reason)",
       "grey": "Grey — offline",
+      "keepOpen": "Keep ChordCrew open until the sync has finished. You can go on working: changes you make meanwhile are kept and uploaded with the next sync.",
       "backup": "To back up your library: go to <b>Import → Export</b> to download a chords.wiki-compatible JSON file. Re-import it on any device."
     },
     "curation": {
@@ -989,6 +991,14 @@
       "syncGrey": {
         "problem": "Sync button is greyed out",
         "solution": "The app is offline or Firebase is not configured. Sync requires an internet connection and a valid Firebase project."
+      },
+      "syncFails": {
+        "problem": "Sync fails or takes very long",
+        "solution": "Turn off content blockers and VPNs or try another network, then sync again. Your changes stay on this device until they are uploaded. If it keeps happening, tap <b>Settings → Diagnostics → Copy log</b> and send the log with your bug report: it shows what failed and how long each step of the sync took."
+      },
+      "oldVersion": {
+        "problem": "A device still runs an old version of ChordCrew",
+        "solution": "Open ChordCrew while online and wait a moment, then close it completely and open it again. New versions load in the background and are used from the next start. <b>Settings → About ChordCrew</b> shows the version and its date."
       },
       "wakeLock": {
         "problem": "Wake lock not working in Performance mode",

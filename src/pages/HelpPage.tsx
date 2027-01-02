@@ -70,7 +70,7 @@ const DIRECTIVES: [code: string, key: string][] = [
   ['{start_of_part: Bridge}', 'part'],
 ]
 
-const TROUBLESHOOTING = ['blank', 'orange', 'importFails', 'syncGrey', 'wakeLock']
+const TROUBLESHOOTING = ['blank', 'orange', 'importFails', 'syncGrey', 'syncFails', 'oldVersion', 'wakeLock']
 
 export default function HelpPage() {
   const { t } = useTranslation()
@@ -180,6 +180,7 @@ export default function HelpPage() {
             <li><T k="teams.reader" /></li>
           </ul>
           <p><T k="teams.share" /></p>
+          <p><T k="teams.delete" /></p>
         </>
       } />
 
@@ -192,6 +193,7 @@ export default function HelpPage() {
             <li><span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1.5" />{t('help.sync.red')}</li>
             <li><span className="inline-block w-2 h-2 rounded-full bg-surface-3 mr-1.5" />{t('help.sync.grey')}</li>
           </ul>
+          <p><T k="sync.keepOpen" /></p>
           <p><T k="sync.backup" /></p>
         </>
       } />
