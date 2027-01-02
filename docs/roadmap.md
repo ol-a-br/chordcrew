@@ -110,14 +110,16 @@ Focus: Firestore sync, teams, shared song/setlist spaces.
 | **Cloud update polling every 5 min (3-read Firestore check)** | SYNC-04 | ✅ done |
 | **Online/offline detection; badge shows "Offline" when disconnected** | SYNC-05 | ✅ done |
 | Edit presence banner ("⚠ Lisa is editing") | SYNC-06 | deferred |
-| **Stage safety: present mode disables all sync** | SYNC-07 | ✅ done |
+| **Stage safety: nothing syncs in present mode** | SYNC-07 | ✅ done |
+| **Bulk saving, edits during a sync are kept, step times in the log** | SYNC-08–10 | ✅ done |
+| **App Check token renewal, problem reports in the server log** | SYNC-11–12 | ✅ done — enforcement pending, see Collaboration & Security |
 
 ### Teams & shared spaces
 
 | Item | Req IDs | Notes |
 |------|---------|-------|
 | **Team creation and management (name, description)** | TEAMS-01 | ✅ done |
-| **Invite members by Google email; accept/decline flow** | TEAMS-04 | ✅ done |
+| **Invite members by link or Google email; accept/decline flow** | TEAMS-04 | ✅ done |
 | **Role system: Owner / Contributor / Reader** | TEAMS-03, 08–10 | ✅ done |
 | **Remove members; change roles (Owner only)** | TEAMS-04 | ✅ done |
 | **Team shared song library — scoped queries in Dexie + Firestore** | TEAMS-02, 05 | ✅ done |
@@ -126,6 +128,8 @@ Focus: Firestore sync, teams, shared song/setlist spaces.
 | **Reader role enforced in UI** | TEAMS-08 | ✅ done |
 | **Bulk song sharing: select-mode with Copy/Move all to team** | TEAMS-06–07 | ✅ done |
 | **Team setlists sidebar in SetlistsPage** | TEAMS-02, 05 | ✅ done |
+| **Delete a team entirely, confirmed by typing its name** | TEAMS-11 | ✅ done — not tested yet with several real devices and members |
+| **Team isolation: a team can't change content outside itself** | TEAMS-12 | ✅ done |
 
 ---
 
@@ -189,7 +193,8 @@ To be completed before onboarding any additional contributors. Full details and 
 | Remove unused deps with critical CVEs (`jspdf`, `html2canvas`) | high | ✅ done | 0 critical remaining |
 | Add `SECURITY.md` with vulnerability reporting policy | high | ✅ done | GitHub-standard security policy |
 | Configure Dependabot version updates | medium | ✅ done | `.github/dependabot.yml` — grouped weekly PRs |
-| Add `main` branch protection rule | high | ⬜ pending | Require PR + 1 review; block direct push; no admin bypass |
+| Add `main` branch protection rule | high | ✅ done | Ruleset: PR + 1 review, no force push, CodeQL. Before collaborators join: require the CI checks, remove the bypass |
+| Enforce App Check | medium | ⬜ pending | After one to two weeks without `invalid` requests: Firestore, then the Cloud Functions; Authentication stays on Monitoring |
 | Set `FIREBASE_SERVICE_ACCOUNT` GitHub secret | high | ⬜ pending | Required before re-enabling CI deploy |
 | Scope Firebase service account to Hosting Admin only | high | ⬜ pending | GCP IAM → downgrade from Editor to `roles/firebasehosting.admin` |
 | Re-enable CI deploy trigger on `main` | medium | ⬜ pending | Restore `on: push: branches: [main]` in deploy.yml |
@@ -203,7 +208,9 @@ To be completed before onboarding any additional contributors. Full details and 
 | ~~Add Playwright tests for Performance mode setlist nav~~ | ~~medium~~ | ✅ done — `performance-navigation.spec.ts` (PERF-1–8) + `touch-ux.spec.ts` (TUX-1–8) |
 | ~~Add iPad / WebKit project to Playwright~~ | ~~medium~~ | ✅ done — `ipad` project (WebKit, 834×1194) runs all non-CDP tests |
 | Review chordsheetjs version for paragraph separation fix | low | Named sections currently merge into one `.paragraph` |
-| Major-version dependency upgrades | medium | Do on a separate branch (e.g. `chore/major-upgrades`), never directly on `develop`; one package per commit, merge only after `npm run build`, `test:unit`, `test`, `test:firebase` pass. Candidates (2026-10-02): **firebase-admin 12 → 14** in `functions/` (first — drops `node-forge`, Dependabot #107); `chordsheetjs` 9 → 18 (re-verify ruby/`<wbr>` post-processing and transpose); React 18 → 19 (+ `@types/react*`); Tailwind 3 → 4 (config format changes; keep design tokens). Skip a major if it brings no fix or feature we need. |
+| Major-version dependency upgrades | medium | Do on a separate branch (e.g. `chore/major-upgrades`), never directly on `develop`; one package per commit, merge only after `npm run build`, `test:unit`, `test`, `test:firebase` pass. Candidates: `chordsheetjs` 9 → 18 (re-verify ruby/`<wbr>` post-processing and transpose); React 18 → 19 (+ `@types/react*`); Tailwind 3 → 4 (config format changes; keep design tokens). Skip a major if it brings no fix or feature we need. |
+| Confirm the sync speed on the iPad | medium | Compare the step times in its log, see `docs/deployment.md` → "Finding out why a sync fails or is slow" |
+| Test deleting a team with several real devices and members | medium | Covered by emulator tests (`teamDeletion.test.ts`), so far tried with a test team on one device |
 | Swipe-gesture tests for WebKit/iPad | low | Playwright CDP touch injection only works on Chromium; need alternative (mouse drag or webkit-specific API) |
 
 ---
@@ -270,5 +277,7 @@ To be completed before onboarding any additional contributors. Full details and 
 | 2027-01-02 | A team is deleted by a Cloud Function, and the owner must type its name | The old button only deleted the local copy, so the team came back with the next sync. Server-side, members are locked out first and the deletion finishes even if the owner's device goes offline; members' devices learn about it through their personal deletion log |
 | 2027-01-02 | App Check stays in monitoring; the app reports failed syncs and app verifications to the server log | 20 % of Firestore requests were unverified, partly the owner's own device and partly expired tokens, and nothing on the server said who was affected. Error codes, device type and account id only, kept 30 days |
 | 2027-01-02 | Sync saves downloads in bulk, skips unchanged records and logs how long each step takes | Syncs of 5–9 minutes on an iPad. One database write per setlist made every open page reload each time, and an edit made during a sync could be overwritten. The step times will show whether the rest is the network or the device |
+| 2027-01-02 | The 5-minute update check keeps running in Performance mode | Three small reads without any UI; not noticeable on stage. Nothing is downloaded into the library |
+| 2027-01-02 | `develop` → `main` only with a merge commit | The squash merge of #38 made Git report conflicts in files that had never changed on `main` |
 
 *Last updated: 2027-01-02*

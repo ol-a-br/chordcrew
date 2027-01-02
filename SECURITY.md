@@ -38,8 +38,9 @@ directly.
 ChordCrew is a **client-side Progressive Web App** backed by Firebase. Its only
 server-side code is a small set of Cloud Functions in `functions/`: the
 ChurchTools proxy (`ctProxy`) and the team-invite callables
-(`listMyInvites`, `previewInvite`, `acceptInvite`, `declineInvite`) and
-`deleteTeam`, which lets an owner delete their team with all its content.
+(`listMyInvites`, `previewInvite`, `acceptInvite`, `declineInvite`),
+`deleteTeam`, which lets an owner delete their team with all its content, and
+`reportProblem`, which logs error codes of failed syncs (no names, no content).
 
 | Component | In scope |
 |-----------|----------|
@@ -77,13 +78,16 @@ The highest-impact vulnerability classes are:
   `*.church.tools` targets, and sends no CORS headers (same-origin only)
 - Security headers and a Content-Security-Policy on Firebase Hosting (no
   inline scripts, no eval)
-- Firebase App Check (reCAPTCHA Enterprise) — rolled out monitor-then-enforce
+- Links from song text open only `http`/`https` addresses (`src/utils/safeUrl.ts`)
+- Firebase App Check (reCAPTCHA Enterprise) — rolled out monitor-then-enforce,
+  currently monitoring
+- `main` accepts changes only through reviewed pull requests; CodeQL, secret
+  scanning and push protection are on
 - CI on every pull request: build, unit tests, `npm audit`, rules and
   functions tests, E2E; GitHub Actions are pinned to commit SHAs
 - Auto-deploy to production is **disabled** (`workflow_dispatch` only); all
   deploys are intentional manual actions
-- Still pending (see `docs/deployment.md`): `main` branch protection,
-  verifying CodeQL / secret scanning in the repository settings, and scoping
+- Still pending (see `docs/deployment.md`): enforcing App Check, and scoping
   the Firebase service account to **Hosting Admin only** before CI/CD is
   re-enabled
 

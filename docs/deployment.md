@@ -28,15 +28,15 @@ Requires `firebase-tools` installed and an active `firebase login` session. Uses
 
 These can't be set from the repo files — do them once under **Settings**:
 
-1. **Branch protection** — *Settings → Branches → Add rule* (or *Rules → Rulesets*), for `develop` **and** `main`:
+1. **Branch protection** — `main` has a ruleset (*Rules → Rulesets → main*): pull request with one review, no force pushes, no deletion, no open CodeQL errors. Not set up: required status checks, and any rule for `develop`. Recommended for both branches once collaborators join:
    - ✅ Require a pull request before merging
    - ✅ Require status checks to pass → select **Build, unit tests, audit**, **Firestore rules & Cloud Functions (emulators)** and **E2E (Playwright, chromium)** (they appear in the list after CI has run once)
    - ✅ Block force pushes; ✅ Do not allow deletions
-   - Approvals: solo, leave at 0 (you can't approve your own PRs); set to 1 once collaborators join
-2. **Code scanning** — *Settings → Code security → Code scanning → CodeQL analysis → Set up → Default* (JavaScript/TypeScript + GitHub Actions).
-3. **Secret scanning** — *Settings → Code security*: enable **Secret scanning** and **Push protection** (blocks pushes that contain API keys or service-account JSON).
-4. **Private vulnerability reporting** — *Settings → Code security*: enable, so the link in `SECURITY.md` works.
-5. **Dependabot** — *Settings → Code security*: **Dependabot alerts** and **Dependabot security updates** on. Version updates for `/`, `/functions` and GitHub Actions are configured in `.github/dependabot.yml`.
+   - Approvals: 1. Working solo you can't approve your own PR, so merge with the ruleset bypass
+2. ✅ **Code scanning** — *Settings → Code security → Code scanning → CodeQL analysis → Set up → Default* (JavaScript/TypeScript + GitHub Actions).
+3. ✅ **Secret scanning** — *Settings → Code security*: **Secret scanning** and **Push protection** (blocks pushes that contain API keys or service-account JSON).
+4. ✅ **Private vulnerability reporting** — *Settings → Code security*, so the link in `SECURITY.md` works.
+5. ✅ **Dependabot** — *Settings → Code security*: **Dependabot alerts** and **Dependabot security updates** on. Version updates for `/`, `/functions` and GitHub Actions are configured in `.github/dependabot.yml`.
 
 ### Branch strategy
 
@@ -46,6 +46,8 @@ These can't be set from the repo files — do them once under **Settings**:
 | `main` | Production-stable — only updated via PR at major milestones |
 
 `main` is the branch Firebase Hosting deploys from (when CI is re-enabled). `develop` is the default GitHub branch.
+
+**Merging `develop` into `main`: always "Create a merge commit", never squash or rebase.** A squash (PR #38) cut the link between the two histories, and the next PR showed conflicts in files nobody had changed on `main`.
 
 ---
 
@@ -135,7 +137,7 @@ and for all app pages (everything except Firebase's reserved `/__/*` paths, whic
 | `style-src`, `font-src` | `fonts.googleapis.com`, `fonts.gstatic.com` | Outfit / JetBrains Mono web fonts |
 | `img-src` | `*.googleusercontent.com` | Google profile pictures |
 | `connect-src` | `*.googleapis.com` | Firestore, Auth, App Check, Installations |
-| `connect-src` | `*.cloudfunctions.net` | Callable functions (team invites) |
+| `connect-src` | `*.cloudfunctions.net` | Callable functions (team invites, deleting a team, problem reports) |
 | `frame-src` | `*.firebaseapp.com` | Sign-in helper iframe when the auth domain differs from the page |
 
 `style-src` allows `'unsafe-inline'` because the editor (CodeMirror) injects its styles at runtime; scripts never get an inline or `eval` exception.
@@ -150,7 +152,7 @@ and for all app pages (everything except Firebase's reserved `/__/*` paths, whic
 
 [Firebase App Check](https://firebase.google.com/docs/app-check) makes Firestore and the Cloud Functions accept requests only from the real ChordCrew web app — not from scripts that reuse the (public) Firebase config. The browser proves itself with an invisible reCAPTCHA Enterprise check; no user interaction.
 
-The code is in place (`src/firebase/index.ts`, `functions/src/appCheck.ts`) and inactive until a site key is configured. Roll it out in two phases so nothing breaks:
+The code is in `src/firebase/index.ts`, `src/firebase/appCheckToken.ts` and `functions/src/appCheck.ts`; without a site key it is inactive. It is rolled out in two phases so nothing breaks. **Status 2027-01-02: phase 1** — everything is on *Monitoring*. The version that renews tokens in time and logs problems was deployed that day; the one to two clean weeks count from when every band device runs it.
 
 ### Phase 1 — Monitor
 
@@ -196,6 +198,24 @@ Google Cloud → *Logs Explorer*, project `chordcrew-50c55`. Entries are kept fo
 
 `uid` is the verified Firebase account; look it up under *Authentication → Users*. `device`, `build`, `reason` and `codes` come from the app and could be made up. Error codes only — never log names, e-mail addresses, song content or tokens. Settings → Diagnostics tells users what is logged; update that text when adding a field.
 
+### Finding out why a sync fails or is slow
+
+Ask for the log of the device: Settings → Diagnostics → *Copy log* (last 100 events, kept on the device only). Times in the copied log are UTC. The line `Sync finished in … ms` lists how long each step took:
+
+| Step | Waiting for |
+|------|-------------|
+| `app check` | reCAPTCHA / the App Check token |
+| `deleted teams`, `queue check`, `upload` | The cloud, for changes made on this device |
+| `repair` | One-time upload of old data; 0 ms afterwards |
+| `personal load`, `team load` | The cloud (network) |
+| `personal save`, `team save` | The device's own database |
+| `personal deletions`, `team deletions` | Reading and applying the deletion logs |
+| `team check`, `moved setlists` | The cloud, when content moved between personal space and teams |
+
+- High *load* times point to the network, high *save* times to the device.
+- After a minute a running sync logs `Still syncing after … ms, next: …`. If no `Sync finished` or `Sync aborted` follows, the app was closed or put to sleep during that step.
+- iPad syncs in December 2026 took 4.5–9 minutes. Saving in bulk (2027-01-02) cut the time on a Mac in WebKit from 3.5 s to 0.1 s, but the 9 minutes were never reproduced there; the step times from the iPad are still to be checked.
+
 ### Local development
 
 reCAPTCHA can't attest `localhost`. With a site key in `.env.local`, `npm run dev` prints an **App Check debug token** in the browser console on first load. Register it under *App Check → Apps → ⋮ → Manage debug tokens* and put it in `.env.local` as `VITE_APPCHECK_DEBUG_TOKEN` so it stays stable. Never register debug tokens you didn't create yourself — each one bypasses App Check. Without a site key, local dev and all tests run without App Check, as before.
@@ -207,16 +227,16 @@ reCAPTCHA can't attest `localhost`. With a site key in `.env.local`, `npm run de
 | Auto-deploy disabled on push | ✅ done | `workflow_dispatch` only in deploy.yml |
 | `develop` branch as default | ✅ done | |
 | CI on every PR | ✅ done | `.github/workflows/ci.yml` — build, unit, audit, emulator security tests, E2E |
-| Branch protection (`develop` + `main`, required CI checks) | ⬜ pending | See [GitHub repository settings](#github-repository-settings-one-time-in-the-web-ui) |
-| CodeQL default setup, secret scanning + push protection, private vulnerability reporting | ⬜ pending | Same section — verify/enable in Settings → Code security |
+| `main` ruleset (PR + review, no force push, CodeQL) | ✅ done | Required CI checks and a rule for `develop` are still open, see [GitHub repository settings](#github-repository-settings-one-time-in-the-web-ui) |
+| CodeQL default setup, secret scanning + push protection, private vulnerability reporting | ✅ done | Checked 2027-01-02 |
 | `FIREBASE_SERVICE_ACCOUNT` secret set | ⬜ pending | Needed before re-enabling CI |
 | Service account scoped to Hosting Admin only | ⬜ pending | Downgrade from Editor in GCP IAM |
-| Dependabot alerts reviewed | ✅ done | Removed unused `jspdf`/`html2canvas`; 0 critical remaining |
+| Dependabot alerts reviewed | ✅ done | 0 open alerts (2027-01-02) |
 | Dependabot version updates configured | ✅ done | `.github/dependabot.yml` — grouped weekly PRs for `/`, `/functions` and GitHub Actions |
 | SECURITY.md added | ✅ done | GitHub-standard security policy |
 | GitHub Actions pinned to commit SHAs | ✅ done | `uses: owner/action@<sha> # vX.Y.Z` — a moved tag can't swap in other code; Dependabot updates the SHA and the comment |
 | Security headers + CSP | ✅ done | `firebase.json` → `hosting.headers`, see [Security headers](#security-headers--content-security-policy) |
-| App Check (reCAPTCHA Enterprise) | ⬜ in progress | Code ready; console setup + monitor → enforce, see [App Check](#app-check) |
+| App Check (reCAPTCHA Enterprise) | ⬜ in progress | Monitoring; enforce after one to two clean weeks, see [App Check](#app-check) |
 | Firestore rules deployed from the repo | ✅ done | `npm run deploy` includes `firestore`; rules tested with `npm run test:firebase` |
 | GitHub Environment approval gate | ⬜ optional | Add when collaborators join |
 
@@ -224,11 +244,15 @@ reCAPTCHA can't attest `localhost`. With a site key in `.env.local`, `npm run de
 
 ## Dependabot alerts
 
-As of 2026-11-07: `npm audit` reports **0 vulnerabilities** in `/functions` and one
-unfixable low-severity dev-only advisory in `/` (`deepmerge`, see dismissed alerts below).
+As of 2027-01-02: `npm audit` reports **0 vulnerabilities** in `/` and `/functions`, and
+there are no open or dismissed Dependabot alerts.
 
-History: the 2 former critical alerts were in `jspdf`, which was never imported
-(the print pages use `@media print`); `jspdf` and `html2canvas` were removed.
+**Handling the weekly PRs:** they target `develop`. When several conflict with each other,
+install their versions together in one commit on `develop`, starting from the lock file of
+the PR with the most updates (one by one, npm may stop with `ERESOLVE`). Dependabot then
+closes most of its PRs by itself. Run `npm run test:firebase` and the browser tests before
+pushing. `.github/dependabot.yml` skips majors that need a migration;
+`@firebase/rules-unit-testing` must match the major version of `firebase`.
 
 Transitive fixes are pinned with `overrides` in the root `package.json`. Remove an
 override once the parent package ships the fixed version itself:
@@ -237,17 +261,12 @@ override once the parent package ships the fixed version itself:
 |----------|-----|--------|
 | `serialize-javascript` `^7.0.5` | High-severity advisory in the PWA build chain | workbox-build ← vite-plugin-pwa |
 | `@grpc/grpc-js` `^1.14.5` | GHSA-m9gg-hp2v-232j, GHSA-f596-whhp-79r4; firebase pins `~1.9.0`, which has no patched release. Only the Node build of Firestore uses gRPC (tests, rules-unit-testing); the browser bundle uses WebChannel | @firebase/firestore ← firebase |
-| `glob` `^14.0.2` (both `/` and `/functions`) | GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-g3hv-75wg-m249 (minimatch, pulled in by glob 14 as 11.0.5). `/`: build-time only; `/functions`: unused rimraf under google-gax | `/`: workbox-build ← vite-plugin-pwa (pins glob 11); `/functions`: rimraf 5 ← google-gax 5 ← @google-cloud/firestore-api ← firebase-admin |
+| `postcss-selector-parser` `^7.1.6` | Dependabot #109; build-time only | tailwindcss |
+| `glob` `^15.0.21` (both `/` and `/functions`) | GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-g3hv-75wg-m249 (minimatch); glob 14 has no patched release. `/`: build-time only; `/functions`: unused rimraf under google-gax | `/`: workbox-build ← vite-plugin-pwa (pins glob 11); `/functions`: rimraf 5 ← google-gax 5 ← @google-cloud/firestore-api ← firebase-admin |
 
 In `functions/`, `npm audit fix` picks up the patched `@grpc/grpc-js` (via
-firebase-admin → google-gax); `glob` is the only override there.
-
-Dismissed alerts:
-
-| Alert | Package | Why dismissed | Resolution |
-|-------|---------|---------------|------------|
-| #107 (GHSA-86w9-cpqp-85rv, 2026-10-02) | `node-forge` ≤ 1.4.0, no patched release | firebase-admin 12 only calls `privateKeyFromPem()` on service-account keys, never signature verification, and our functions use default credentials (`initializeApp()` without a key) | firebase-admin 14 drops `node-forge` — see "Major-version dependency upgrades" in `docs/roadmap.md` |
-| #129 (GHSA-gcqx-w48m-w2h4, 2026-11-07) | `deepmerge` 4.3.1, no patched release | Dev-only: `@rollup/plugin-node-resolve` inside workbox-build merges our own static build config, never untrusted input | Remove once workbox-build / @rollup/plugin-node-resolve drop or patch `deepmerge` |
+firebase-admin → google-gax). Its `uuid` override is no longer needed (nothing there
+depends on `uuid` any more) and can go with the next update.
 
 ```bash
 npm audit          # see full report
@@ -258,4 +277,4 @@ Do not run `npm audit fix --force` — it may introduce breaking changes.
 
 ---
 
-*Last updated: 2026-11-07*
+*Last updated: 2027-01-02*

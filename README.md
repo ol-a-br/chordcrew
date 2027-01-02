@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-## Features (Phase 1)
+## Features
 
 - 📖 ChordPro editor with live split-pane preview
 - 🎵 Full chords.wiki extended ChordPro spec
@@ -14,6 +14,10 @@
 - 🔀 Transpose (display-only, source never mutated)
 - 🎤 Lyrics-only mode for vocalists
 - 🦶 PageFlip Cicada V7 pedal support (Left/Right Arrow mode)
+- 📋 Setlists and a full-screen Performance mode
+- 👥 Teams with shared songs and setlists (owner, contributor, reader)
+- ☁️ Manual cloud sync — nothing changes on stage
+- 🎛️ MIDI out: Kemper rig and tempo per song
 - 🌍 English and German UI
 
 ## Tech Stack
@@ -45,7 +49,7 @@ npm install
 1. Go to [Firebase Console](https://console.firebase.google.com) → Create project → name it `chordcrew`
 2. Add a **Web app** → copy the config values
 3. Enable **Authentication** → Sign-in method → Google
-4. Enable **Firestore Database** → Start in test mode (lock down rules before going live)
+4. Enable **Firestore Database** → Start in production mode (`npm run deploy` ships the rules from `firestore.rules`)
 
 ```bash
 cp .env.example .env.local
@@ -67,8 +71,7 @@ The app works fully offline even without Firebase configured — it runs in loca
 npm install -g firebase-tools
 firebase login
 firebase use chordcrew       # matches .firebaserc
-npm run build
-npm run deploy
+npm run deploy               # builds, then ships hosting, functions and Firestore rules
 ```
 
 ### 5. Custom domain (chordcrew.app)
@@ -85,7 +88,10 @@ After first deploy:
 
 ### 6. GitHub Actions CI/CD
 
-Add these secrets to your GitHub repo (Settings → Secrets → Actions):
+CI (build, tests, audit) runs on every pull request and needs no secrets.
+Automatic deploys are switched off; before enabling them, follow
+[docs/deployment.md](docs/deployment.md#re-enabling-cicd-when-adding-collaborators)
+and add these secrets to your GitHub repo (Settings → Secrets → Actions):
 
 | Secret | Where to get it |
 |--------|----------------|
@@ -96,8 +102,6 @@ Add these secrets to your GitHub repo (Settings → Secrets → Actions):
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | same |
 | `VITE_FIREBASE_APP_ID` | same |
 | `FIREBASE_SERVICE_ACCOUNT` | Firebase Console → Project Settings → Service accounts → Generate new private key |
-
-Every push to `main` triggers a live deploy. PRs get a preview channel URL.
 
 ## Testing
 
@@ -130,13 +134,14 @@ npm run test:auth
 `firestore.rules` and the Cloud Functions that enforce access (team invites,
 ChurchTools proxy) are tested against the Firebase emulators — who may read or
 write personal data, teams, share links and feedback, and that the functions
-reject forged tokens, wrong invites and foreign targets:
+reject forged tokens, wrong invites and foreign targets. The suite also syncs
+several simulated devices and team members with the app's real sync code:
 
 ```bash
 npm run test:firebase
 ```
 
-**Prerequisites:** `firebase-tools` (same as for deploying) and **Java 11+**
+**Prerequisites:** `firebase-tools` (same as for deploying) and **Java 21+**
 for the Firestore emulator. Run this after every change to `firestore.rules`
 or `functions/src/` — `npm run deploy` ships the rules from this repo.
 
@@ -203,7 +208,10 @@ across test runs, sensor/GPU CPU load).
 src/
   auth/           Firebase Auth context + Google login
   db/             Dexie schema + query helpers
-  firebase/       Firebase initialisation
+  sync/           Manual Firestore sync, team invites and deletion
+  churchtools/    ChurchTools songbook
+  midi/           Kemper MIDI out
+  firebase/       Firebase initialisation, App Check, function calls
   hooks/          useKeyboard (pedal nav)
   i18n/           EN + DE translations
   utils/          ChordPro parse/render/transpose
@@ -219,12 +227,10 @@ src/
 
 ## Roadmap
 
-See the [Product Spec](docs/ChordCrew_ProductSpec_v0.3.md) for the full roadmap.
-
-- **Phase 1** (current): Core editor, viewer, import ✅
-- **Phase 2**: Setlists, Performance mode, metronome, PDF export
-- **Phase 3**: Firebase sync, team collaboration
-- **Phase 4**: Version history, Viewer role, polish
+Phases 1–5 (editor, setlists, Performance mode, sync, teams, import/export,
+tools) are complete. What's next and why things are the way they are:
+[docs/roadmap.md](docs/roadmap.md). Original concept:
+[Product Spec](docs/ChordCrew_ProductSpec_v0.3.md).
 
 ## Licence
 

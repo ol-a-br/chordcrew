@@ -17,7 +17,7 @@ npm run test:unit # Vitest unit tests (src/**/*.test.ts — pure-function logic 
 npm test          # Playwright E2E tests
 npm run test:ui   # Playwright interactive UI
 npm run test:auth # Redirect sign-in E2E against the Firebase Auth emulator (tests/auth/, no Java needed)
-npm run test:firebase # Firestore rules, Cloud Functions + multi-device setlist sync on the emulators (tests/firebase/, needs Java)
+npm run test:firebase # Firestore rules, Cloud Functions + multi-device setlist sync on the emulators (tests/firebase/, needs Java 21+; not at the same time as test:auth — shared port)
 npm run android:emulator  # boot the Android tablet AVD (scripts/android-emulator.sh create|start|stop|status)
 npm run android:prep      # once per AVD: Chrome first-run + flag so Playwright can drive it (scripts/android-chrome-prep.mjs)
 npm run test:android      # main E2E suite in real Chrome on that emulator via adb (tests/fixtures.ts)
@@ -37,19 +37,19 @@ See the README's [Testing](README.md#testing) section for prerequisites and one-
 ## Branch strategy
 
 - **`develop`** — active development; all commits go here (default branch)
-- **`main`** — production-stable; updated via PR at major milestones only; triggers Firebase deploy when CI is re-enabled
+- **`main`** — production-stable; updated via PR at major milestones only, always with "Create a merge commit" (a squash caused false conflicts); triggers Firebase deploy when CI is re-enabled
 
 Auto-deploy is currently **disabled** (workflow_dispatch only). Deploy manually with `npm run deploy`. See `docs/deployment.md` for the full checklist to re-enable CI/CD safely when adding collaborators.
 
 ## Architecture
 
-**Offline-first**: Dexie.js (IndexedDB) is the source of truth. Firestore is sync-only (Phase 3). All reads and writes go through `src/db/index.ts`.
+**Offline-first**: Dexie.js (IndexedDB) is the source of truth. Firestore is sync-only. All reads and writes go through `src/db/index.ts`.
 
 **Song metadata has one source**: title, artist, key, tempo, capo and time live in the ChordPro text as directives. `song.title`/`artist` and `transcription.key/tempo/capo/timeSignature` are a derived cache for list, search and sort — every song write must derive them from the text (`normalizeSong` / `songFieldsFromText` in `src/utils/songMeta.ts`), never set them independently. Read the key from the `{key}` directive. Fields that disagree with the text are resolved only by the user (`MetaConflictDialog`, Curation → Song data). Linked copies keep their own `{key}` (D3).
 
 **Sync is manual**: User presses "Sync Now" in Settings. `SyncContext` + `src/sync/firestoreSync.ts` handle upload/download with last-write-wins. Never add automatic or background sync.
 
-**Stage-safe**: Performance mode disables all sync and notifications. Do not add network calls or toasts in `PerformancePage`.
+**Stage-safe**: nothing syncs or pops up in Performance mode. Do not add network calls or toasts in `PerformancePage`. The 5-minute update check in `SyncContext` keeps running there on purpose (three small reads, no UI).
 
 **Teams**: Scoped via `Book.sharedTeamId`. Team songs/setlists live in the same Dexie tables as personal content; role enforcement is at the read/write layer. Firestore paths: `/users/{uid}/songs|books|setlists` (personal) and `/teams/{teamId}/songs|setlists` (shared).
 
@@ -196,7 +196,7 @@ Opening a song in Viewer or Performance mode sends its rig (`{x_kemper_rig: 17 |
 
 Every ChurchTools call goes through `ctRequest()` in `src/churchtools/api.ts` (timeout, App Check without blocking). Failures throw `CtApiError` (`src/churchtools/ctErrors.ts`), whose `message` says what to do and whose `detail` says which hop failed: network, the `ctProxy` function (`{ error }` body), or ChurchTools (`{ message, messageKey }` body). Settings must keep a CT error visible until the user acts. Never close the token field before the verification result is known. ChurchTools and sync failures go to the on-device log (`logDiag`, `src/utils/diagLog.ts`, shown in Settings → Diagnostics) because iPads have no usable console. Server side, `ctProxy` logs one `jsonPayload.message="ctProxy"` line per request with status and ChurchTools' `ctMessageKey`. Never log tokens or payloads.
 
-**Server logs**: all Cloud Functions are called through `callFunction()` (`src/firebase/callable.ts`), which adds device type and app build for the log; `reportProblem()` logs failed syncs and app verifications. Error codes only, never names or content. Queries: [docs/deployment.md](docs/deployment.md#server-logs).
+**Server logs**: all Cloud Functions are called through `callFunction()` (`src/firebase/callable.ts`), which adds device type and app build for the log; `reportProblem()` logs failed syncs and app verifications. Error codes only, never names or content. Queries, and how to read a device's sync log: [docs/deployment.md](docs/deployment.md#server-logs).
 
 ## Sync architecture
 

@@ -11,6 +11,7 @@ Use this before handing off or sharing any build. All items must be green.
 | 1 | TypeScript builds without errors | `npm run build` |
 | 2 | All Playwright tests pass | `npm test` |
 | 3 | Dev server starts cleanly | `npm run dev` → localhost:5173 |
+| 3a | Unit, sign-in and emulator tests pass | `npm run test:unit`, `npm run test:auth`, `npm run test:firebase` (one after the other: the last two share a port) |
 
 ---
 
@@ -63,6 +64,9 @@ These require the chords.wiki import to be loaded. Go to `/import` and load
 | 26 | Invitee opens app → accepts invite | Invite clears from owner's TeamDetailPage (via onSnapshot, no manual refresh) |
 | 27 | Team song library | Switching to team space in Library sidebar shows only that team's songs |
 | 28 | Copy/Move song to team | Song appears in team space; original personal space unaffected (copy) or cleared (move) |
+| 28a | Create an invite link, open it with a second account | *Join team* adds the account; the same link can't be used again |
+| 28b | Delete a test team as its owner | Button stays disabled until the team name is typed; the team is gone on the owner's device at once, on a member's device after its next sync |
+| 28c | Sync twice on an iPad, then open Settings → Diagnostics | The second `Sync finished` line shows 0 problems and takes seconds, not minutes |
 
 ### PDF export
 
@@ -82,4 +86,4 @@ These require the chords.wiki import to be loaded. Go to `/import` and load
 
 ---
 
-*Last updated: 2026-04-04*
+*Last updated: 2027-01-02*

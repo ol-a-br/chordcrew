@@ -13,7 +13,7 @@
 | ARCH-02 | Sync is manual only — user presses "Sync Now". No automatic or background sync ever. | done |
 | ARCH-03 | Chord notation locked to Standard (A B C D E F G). Never silently rewrite enharmonics. | done |
 | ARCH-04 | Dark mode always on (`class="dark"` on `<html>`). No light mode toggle. | done |
-| ARCH-05 | Stage-safe Performance mode: disables all sync, notifications, and network calls. | done |
+| ARCH-05 | Stage-safe Performance mode: no sync, notifications or toasts, and no network calls of its own. Only the update check (SYNC-04) keeps running; it shows nothing there. | done |
 | ARCH-06 | MIT licence — no incompatible dependencies. | done |
 
 ---
@@ -78,7 +78,7 @@
 | VIEW-09 | Tempo shown with quarter-note symbol ♩. | done |
 | VIEW-10 | Pinch-to-zoom gesture for font scale (tablet). | planned |
 | VIEW-11 | Capo helper: "Capo 2 → plays in A" shown in toolbar when capo > 0. | done |
-| VIEW-12 | External link icon opens `{url:}` in new tab; CCLI `#` icon opens SongSelect when `{ccli:}` is set. | done |
+| VIEW-12 | External link icon opens `{url:}` in new tab (only `http`/`https` addresses); CCLI `#` icon opens SongSelect when `{ccli:}` is set. | done |
 
 ---
 
@@ -174,7 +174,12 @@
 | SYNC-04 | Cloud update polling every 5 minutes: lightweight 3-collection Firestore check; sets "Updates available" status. | done |
 | SYNC-05 | Online/offline detection via `navigator.onLine` + window events; badge shows grey "Offline" when disconnected. | done |
 | SYNC-06 | Edit presence: "⚠ Lisa is currently editing" non-blocking banner. | deferred |
-| SYNC-07 | Stage safety: Performance mode hard-disables all incoming sync. | done |
+| SYNC-07 | Stage safety: no sync can be started from Performance mode, and the update check (SYNC-04) downloads nothing into the library. | done |
+| SYNC-08 | Downloads are compared and saved in bulk; only changed records are written. A sync without changes writes nothing on the device. | done |
+| SYNC-09 | Changes made while a sync is running are kept and uploaded with the next sync. When a setlist was last opened stays as it is on the device. | done |
+| SYNC-10 | Settings → Diagnostics shows every sync with its failures and how long each step took; a sync running longer than a minute logs where it is. The log can be copied for bug reports. | done |
+| SYNC-11 | App Check tokens are renewed before they expire, also during a long sync. If the server can't verify the app, the error message names the usual causes and local changes are kept. | done |
+| SYNC-12 | Failed syncs and app verifications are reported to the server log (account id, device type, app version, error codes; 30 days), never names or content. Settings → Diagnostics tells the user. | done |
 
 ---
 
@@ -242,7 +247,7 @@ Opening a song sends its guitar rig and tempo to a Kemper Profiler over Web MIDI
 | TEAMS-01 | Support for multiple teams; a user can be a member of more than one team. | done |
 | TEAMS-02 | Each team has a shared song library and setlist space visible to all members. | done |
 | TEAMS-03 | Team roles: Owner (full admin), Contributor (create/edit), Reader (view only). | done |
-| TEAMS-04 | Owners can invite by Google email, remove members, change roles; invite accepted via notification. | done |
+| TEAMS-04 | Owners can invite by single-use link or by Google email, remove members, change roles. An email invite is accepted via notification, a link via its join page; nobody becomes a member without accepting. | done |
 | TEAMS-05 | Songs and setlists scoped to personal space or a named team space. | done |
 | TEAMS-06 | Copy a song to another book or team space (original remains). | done |
 | TEAMS-07 | Move a song to another book or team space (removes from source). | done |
@@ -250,6 +255,7 @@ Opening a song sends its guitar rig and tempo to a Kemper Profiler over Web MIDI
 | TEAMS-09 | Contributor role: add, edit, delete songs and setlists within team space. | done |
 | TEAMS-10 | Owner role: all Contributor rights plus membership and role management. | done |
 | TEAMS-11 | The owner can delete a team entirely: songs, books, setlists, invites and access are removed in the cloud at once, on the owner's device at once, and on all other members' devices at their next sync. Songs copied to personal books and private notes stay. Requires typing the team name; a click or Enter is not enough. | done |
+| TEAMS-12 | Team isolation: what a team's members write can only create or change content of that team on other members' devices, never personal content or another team's. | done |
 
 ---
 

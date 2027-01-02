@@ -2,7 +2,7 @@
 
 ## Overview
 
-ChordCrew is an **offline-first PWA**. The local browser database is the single source of truth at all times. Cloud sync (Firestore) is an optional overlay that will be added in Phase 3. The app is fully functional without any network connection.
+ChordCrew is an **offline-first PWA**. The local browser database is the single source of truth at all times. Cloud sync (Firestore) is an optional overlay, started by the user. The app is fully functional without any network connection.
 
 ---
 
@@ -13,7 +13,7 @@ ChordCrew is an **offline-first PWA**. The local browser database is the single 
 | Layer     | Library       | Role |
 |-----------|---------------|------|
 | Storage   | IndexedDB     | Native browser key-value store, persisted on disk |
-| ORM       | Dexie.js v3   | Type-safe wrapper, reactive queries (`useLiveQuery`) |
+| ORM       | Dexie.js v4   | Type-safe wrapper, reactive queries (`useLiveQuery`) |
 | Source    | `src/db/index.ts` | Schema, migrations, helper functions |
 
 ### Physical location on macOS
@@ -41,7 +41,9 @@ Database name: **`ChordCrewDB`** (defined in `src/db/index.ts`)
 | `setlists` | `id` | — | Setlists (service plans) |
 | `setlistItems` | `id` | `setlistId`, `order` | Ordered songs within a setlist |
 | `annotations` | `id` | `songId`, `userId` | Per-user text/highlight annotations |
-| `syncState` | `id` | `entityType`, `status` | Tracks which records need cloud sync |
+| `teams` | `id` | `ownerId`, `updatedAt` | Teams the user owns or belongs to |
+| `songNotes` | `id` | `songId`, `userId`, `updatedAt` | Private notes per user and song |
+| `syncStates` | `id` (`{type}:{entityId}`) | `entityType`, `status` | Tracks which records need cloud sync |
 | `settings` | `id` (always `"app"`) | — | Single app-wide settings record |
 
 ### Song storage detail
@@ -94,24 +96,28 @@ useEffect() post-processing  (SongRenderer)
 
 ---
 
-## Sync model (Phase 3)
+## Sync model
 
-The sync model is **manual-only**. The user presses "Sync Now" to push/pull. No background sync, no automatic sync, no optimistic writes.
+The sync model is **manual-only**. The user presses "Sync Now" to push/pull. No background sync, no automatic sync, no optimistic writes. Two exceptions that never touch local content: the very first sync after signing in starts by itself, and every 5 minutes the app asks Firestore whether anything is newer (3 small reads) to show "Updates available".
 
-Design decisions:
-- **Conflict resolution**: last-writer-wins on a per-field basis. `syncState` tracks which records are `pending` (written locally but not yet synced).
-- **Firestore location**: `eur3` (Europe multi-region, Frankfurt/Belgium).
-- **Auth**: Google Sign-In via Firebase Auth. Guest mode (offline-only) is always available without an account.
+- **Conflict resolution**: last-writer-wins per record, based on `updatedAt`. `syncStates` tracks which records are `pending` (changed here, not uploaded yet) or `deleted`.
+- **Order**: teams deleted by their owner → upload of everything pending → download of the personal space → download of each team. A failure is collected and reported at the end; the other steps still run.
+- **Saving downloads**: compared in bulk and written in one transaction, changed records only. Every write makes the open pages reload their lists, so a sync without changes writes nothing. The transaction checks `syncStates` itself: an edit made while the sync runs is kept and uploaded next time.
+- **Team data is untrusted**: a team's records can only change that team's content on a device.
+- **Deletions** travel through a log per user and per team; entries stay for at least 90 days.
+- **App Check**: the token is renewed before each step of a sync, because it lasts only 60 minutes.
+- **Firestore location**: `eur3` (Europe multi-region).
+- **Auth**: Google Sign-In via Firebase Auth. Without Firebase config the app runs in local-only mode with a guest user.
 
-### Current status (Phase 1 complete)
-
-The app is currently in **local-only mode**. Firestore and Auth are code-complete but inactive until the Firebase project config is provided via `.env.local`. See **Activating Firebase** below.
+Implementation rules: [`src/sync/CLAUDE.md`](../src/sync/CLAUDE.md). Finding out why a sync fails or is slow: [deployment.md](deployment.md#finding-out-why-a-sync-fails-or-is-slow).
 
 ---
 
 ## PWA / service worker
 
-Built with **vite-plugin-pwa** + Workbox. Strategy: `NetworkFirst` for navigation, `CacheFirst` for fonts and static assets. The service worker is registered in `src/main.tsx`.
+Built with **vite-plugin-pwa** + Workbox. All built files are precached, navigation falls back to the cached `index.html`, and Google Fonts are `CacheFirst`. The plugin injects `registerSW.js`, which registers the service worker.
+
+**Updates:** a device first starts the version it has cached and loads the new one in the background. The new version runs from the **next** start, so after a deploy every device has to open the app twice (Settings → About shows the build time).
 
 Cached data (Workbox): app shell, JS bundles, CSS, Google Fonts.
 Persistent data (IndexedDB): all user songs, setlists, settings.
@@ -124,7 +130,7 @@ The app is deployed at `https://chordcrew-50c55.web.app`. To enable Google Sign-
 
 1. Go to [console.firebase.google.com](https://console.firebase.google.com) → project **chordcrew-50c55**
 2. **Authentication** → Sign-in method → Google → Enable; add `chordcrew-50c55.web.app` to Authorized domains
-3. **Firestore** → Create database (if not done) → choose `eur3` region → test mode initially
+3. **Firestore** → Create database (if not done) → choose `eur3` region → production mode; `npm run deploy` ships the rules from `firestore.rules`
 4. **Project settings** → Your apps → Web app → copy the config object
 5. Create `.env.local` in the repo root:
    ```
@@ -163,7 +169,11 @@ When a cross-song navigation happens, `navPending = true` prevents further swipe
 |---------|---------|--------|-------|
 | `chromium` | Chromium | Desktop Chrome | Full test suite |
 | `android-tablet` | Chromium | Samsung Galaxy Tab S4 (712×1138, hasTouch) | Includes CDP swipe tests (PERF-1–8) |
-| `ipad` | WebKit | iPad Pro 11 (834×1194, hasTouch) | TUX-1–8 only; CDP tests skip (WebKit has no CDP) |
+| `ipad` | WebKit | iPad Pro 11 (834×1194, hasTouch) | CDP tests skip (WebKit has no CDP) |
+| `ipad-13-landscape` | Chromium | iPad 13" landscape (1366×1024) | Column layout |
+| `ipad-13-landscape-webkit` | WebKit | iPad 13" landscape (1366×1024) | Safari-specific wrapping in CSS columns |
+
+WebKit tests sometimes show the crash screen with "Importing a module script failed". That comes from the dev server, not from the app; check a suspected case against the production build (`npm run build`, `npm run preview`).
 
 Test files:
 
@@ -173,6 +183,8 @@ Test files:
 | `tests/performance-navigation.spec.ts` | chromium · android-tablet | Swipe-gesture setlist nav via CDP touch injection |
 | `tests/touch-ux.spec.ts` | all | Standard Playwright API: word-wrap, edit button, keyboard nav, tap zones |
 | `tests/android-tablet.diag.spec.ts` | all (some android-tablet only) | Performance diagnostics; DIAG-5b skips on non-touch |
+
+Unit, sign-in, emulator and Android suites: see the README's [Testing](../README.md#testing) section.
 
 Run the full suite: `npm test`
 Run for a specific project: `npx playwright test --project=ipad`
@@ -189,4 +201,4 @@ Run for a specific project: `npx playwright test --project=ipad`
 
 ---
 
-*Last updated: 2026-04-09*
+*Last updated: 2027-01-02*
