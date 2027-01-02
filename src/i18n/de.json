@@ -374,6 +374,7 @@
       "clickToSync": "{{label}} — zum Synchronisieren klicken"
     },
     "failed": "Synchronisation fehlgeschlagen",
+    "appCheckFailed": "Der Server konnte diese App nicht verifizieren, deshalb wurde nicht alles synchronisiert. Deine Änderungen bleiben auf diesem Gerät erhalten. Meist liegt es an einem Inhaltsblocker, einem VPN oder einem gefilterten Netzwerk: Schalte ihn aus oder nutze ein anderes Netz und synchronisiere dann erneut. ({{code}})",
     "uploadFailed": "{{what}} konnte nicht hochgeladen werden: {{reason}}",
     "teamFailed": "Team „{{team}}“ konnte nicht synchronisiert werden: {{reason}}",
     "problems": "{{count}} Probleme beim Synchronisieren. Erstes: {{first}} — alle unter Einstellungen → Diagnose.",

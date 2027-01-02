@@ -1,5 +1,5 @@
-import { getToken } from 'firebase/app-check'
-import { auth, appCheck } from '@/firebase'
+import { auth } from '@/firebase'
+import { ensureAppCheck } from '@/firebase/appCheckToken'
 import type { CTSong, CTArrangement, CTEvent, CTCategory, CTAgenda } from './types'
 import i18n from '@/i18n'
 import { logDiag } from '@/utils/diagLog'
@@ -22,10 +22,6 @@ const REQUEST_TIMEOUT_MS = 25_000
 // it yet, so continue without a token rather than wait.
 const APP_CHECK_TIMEOUT_MS = 5_000
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return Promise.race([promise, new Promise<null>(resolve => setTimeout(() => resolve(null), ms))])
-}
-
 // The proxy only serves signed-in ChordCrew users: the Firebase ID token goes
 // in its own header because Authorization carries the ChurchTools login token.
 async function headers(baseUrl: string, token: string): Promise<HeadersInit> {
@@ -35,19 +31,14 @@ async function headers(baseUrl: string, token: string): Promise<HeadersInit> {
     throw new Error(i18n.t('ct.signInRequired'))
   }
   // Plain fetch() doesn't attach App Check like the Firebase SDKs do.
-  const appCheckResult = appCheck
-    ? await withTimeout(getToken(appCheck).catch((err: unknown) => {
-        logDiag('churchtools', 'warn', 'App Check token unavailable', err)
-        return null
-      }), APP_CHECK_TIMEOUT_MS)
-    : null
-  if (appCheck && !appCheckResult) logDiag('churchtools', 'warn', 'Continuing without App Check token')
+  const appCheck = await ensureAppCheck(APP_CHECK_TIMEOUT_MS)
+  if (!appCheck.ok) logDiag('churchtools', 'warn', 'Continuing without App Check token', appCheck.code)
   return {
     'Content-Type': 'application/json',
     'Authorization': `Login ${token}`,
     'X-CT-Base-URL': baseUrl,
     'X-Firebase-ID-Token': idToken,
-    ...(appCheckResult?.token ? { 'X-Firebase-AppCheck': appCheckResult.token } : {}),
+    ...(appCheck.ok && appCheck.token ? { 'X-Firebase-AppCheck': appCheck.token } : {}),
   }
 }
 

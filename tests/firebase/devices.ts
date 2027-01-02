@@ -9,6 +9,7 @@ import { vi } from 'vitest'
 import { randomUUID } from 'crypto'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import type { TestUser } from './helpers'
+import type { AppCheckResult } from '@/firebase/appCheckToken'
 import type { Book, Setlist, SetlistItem, Song, Team } from '@/types'
 
 class MemoryStorage {
@@ -36,8 +37,15 @@ export interface Device {
 
 let deviceCounter = 0
 
+export interface DeviceOptions {
+  /** Result of the app verification (the emulators have no App Check) */
+  appCheck?: AppCheckResult
+  /** Paths whose single reads the server refuses with "permission denied" at the moment */
+  refuses?: (path: string) => boolean
+}
+
 /** A new device signed in as `user`: empty IndexedDB, own module instances. */
-export async function device(user: TestUser, email: string): Promise<Device> {
+export async function device(user: TestUser, email: string, options: DeviceOptions = {}): Promise<Device> {
   const storage = new MemoryStorage()
   const activate = () => Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
   activate()
@@ -51,6 +59,16 @@ export async function device(user: TestUser, email: string): Promise<Device> {
   vi.doMock('@/firebase', () => ({ app: user.app, firestore: user.db, auth: null, appCheck: null, firebaseConfigured: true }))
   // Messages are not under test; the real module needs a DOM
   vi.doMock('@/i18n', () => ({ default: { t: (key: string, opts?: object) => `${key} ${JSON.stringify(opts ?? {})}` } }))
+  vi.doMock('@/firebase/appCheckToken', () => ({ ensureAppCheck: async () => options.appCheck ?? { ok: true } }))
+  vi.doMock('firebase/firestore', async () => {
+    const real = await vi.importActual<typeof import('firebase/firestore')>('firebase/firestore')
+    return {
+      ...real,
+      getDoc: (ref: Parameters<typeof real.getDoc>[0]) => options.refuses?.(ref.path)
+        ? Promise.reject(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }))
+        : real.getDoc(ref),
+    }
+  })
   const dbModule = await import('@/db')
   const syncModule = await import('@/sync/firestoreSync')
   const deletionModule = await import('@/sync/teamDeletion')

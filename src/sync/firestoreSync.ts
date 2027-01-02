@@ -25,6 +25,7 @@ import {
   query, where, limit,
 } from 'firebase/firestore'
 import { firestore } from '@/firebase'
+import { ensureAppCheck, type AppCheckResult } from '@/firebase/appCheckToken'
 import { db, markPending } from '@/db'
 import i18n from '@/i18n'
 import { withAccessFields, withHashedTokens, canEditTeamContent } from '@/utils/teamAccess'
@@ -74,7 +75,17 @@ async function describeEntity(entityType: SyncState['entityType'], entityId: str
   }
 }
 
+/** Error codes of the running sync. */
+const failureCodes = new Set<string>()
+
+function codeOf(err: unknown): string {
+  const { code, name } = (err ?? {}) as { code?: unknown; name?: unknown }
+  return String(code ?? name ?? 'unknown')
+}
+
+/** Describe a failure for the user, and remember its code. */
 function reasonOf(err: unknown): string {
+  failureCodes.add(codeOf(err))
   if (!(err instanceof Error)) return String(err)
   const code = (err as { code?: unknown }).code
   return code ? `${String(code)}: ${err.message}` : err.message
@@ -120,12 +131,22 @@ async function loadBookTeams(): Promise<Map<string, string | null>> {
  * the incoming record this can't be forged.
  */
 async function hasLeft(coll: 'songs' | 'setlists', id: string, localTeam: string | null, userId: string): Promise<boolean> {
-  const base = localTeam ? `teams/${localTeam}` : `users/${userId}`
+  const ref = doc(firestore!, localTeam ? `teams/${localTeam}` : `users/${userId}`, coll, id)
+  const denied = (err: unknown) => codeOf(err) === 'permission-denied'
   try {
-    return !(await getDoc(doc(firestore!, base, coll, id))).exists()
+    return !(await getDoc(ref)).exists()
   } catch (err) {
-    // No access any more: the user left that team, the local copy is a leftover
-    return (err as { code?: unknown }).code === 'permission-denied'
+    // Your own space is never off limits, so there a denial proves nothing
+    if (!localTeam || !denied(err)) return false
+    // Denied: either the user left that team and the local copy is a leftover,
+    // or the server refuses this device altogether (App Check, sign-in). Only
+    // believe the first if it accepts a read that is always allowed.
+    try {
+      await getDoc(doc(firestore!, 'users', userId))
+    } catch {
+      return false
+    }
+    return getDoc(ref).then(snap => !snap.exists(), denied)
   }
 }
 
@@ -829,6 +850,9 @@ export async function syncNow(userId: string, userEmail: string): Promise<void> 
   const started = Date.now()
   const pendingBefore = await db.syncStates.where('status').anyOf('pending', 'deleted').count()
   logDiag('sync', 'info', `Sync started (${pendingBefore} queued, online=${navigator.onLine})`)
+  failureCodes.clear()
+  const appCheck = await ensureAppCheck()
+  if (!appCheck.ok) logDiag('sync', 'warn', 'Syncing without app verification', appCheck.code)
   const failures: string[] = []
   try {
     // Before any upload: changes to a team that was deleted meanwhile have nowhere to go
@@ -846,14 +870,23 @@ export async function syncNow(userId: string, userEmail: string): Promise<void> 
   } catch (err) {
     // Personal download or the setup steps failed — nothing more can be done
     logDiag('sync', 'error', `Sync aborted after ${Date.now() - started} ms`, err)
-    throw err
+    failureCodes.add(codeOf(err))
+    throw refusedByAppCheck(appCheck) ?? err
   }
 
   const stillQueued = await db.syncStates.where('status').anyOf('pending', 'deleted').count()
   logDiag('sync', failures.length ? 'warn' : 'info',
     `Sync finished in ${Date.now() - started} ms — ${failures.length} problem(s), ${stillQueued} still queued`)
+  const refused = refusedByAppCheck(appCheck)
+  if (refused) throw refused
   if (failures.length === 1) throw new Error(failures[0])
   if (failures.length > 1) throw new Error(i18n.t('sync.problems', { count: failures.length, first: failures[0] }))
+}
+
+/** "Permission denied" means nothing to a user whose device just can't pass App Check. */
+function refusedByAppCheck(appCheck: AppCheckResult): Error | null {
+  if (appCheck.ok || !['permission-denied', 'unauthenticated'].some(c => failureCodes.has(c))) return null
+  return new Error(i18n.t('sync.appCheckFailed', { code: appCheck.code }))
 }
 
 /** Write a team document to Firestore (called after creating/updating a team). */
@@ -948,6 +981,7 @@ export async function deleteSongFromCloud(
  */
 export async function checkForCloudUpdates(userId: string, lastSync: number): Promise<boolean> {
   if (!firestore) return false
+  await ensureAppCheck()
   const colls = ['books', 'songs', 'setlists'] as const
   for (const coll of colls) {
     const q = query(

@@ -31,6 +31,8 @@ beforeAll(async () => {
 afterAll(async () => {
   vi.doUnmock('@/firebase')
   vi.doUnmock('@/i18n')
+  vi.doUnmock('@/firebase/appCheckToken')
+  vi.doUnmock('firebase/firestore')
   await cleanupUsers()
 })
 
@@ -217,6 +219,60 @@ describe('legitimate team changes still arrive', () => {
     expect(cloud.name).toBe('Renamed offline')
     expect(cloud.memberIds).toEqual([attacker.uid])
     expect((await first.db.teams.get(team.id))?.members).toEqual([])
+  })
+})
+
+describe('a device the server refuses (App Check)', () => {
+  /** The victim owns a team song; another team holds a record with the same id. */
+  async function contestedSong(refuses: (path: string) => boolean) {
+    let refusing = false
+    const d = await device(victim, 'victim@example.com', {
+      refuses: path => refusing && refuses(path),
+      get appCheck() { return refusing ? { ok: false as const, code: 'appCheck/recaptcha-error' } : { ok: true as const } },
+    })
+    const mine = await createTeam(d, victim)
+    const b = book(victim.uid, { sharedTeamId: mine.id })
+    const s = song(b.id, { title: 'Ours' })
+    await d.db.books.add(b); await d.markPending('book', b.id)
+    await d.db.songs.add(s); await d.markPending('song', s.id)
+    await d.sync()
+
+    const other = await createTeam(await device(attacker, 'attacker@example.com'), attacker, [victim])
+    const otherBook = book(attacker.uid, { sharedTeamId: other.id })
+    await setDoc(doc(attacker.db, 'teams', other.id, 'books', otherBook.id), otherBook)
+    await setDoc(doc(attacker.db, 'teams', other.id, 'songs', s.id),
+      { ...song(otherBook.id, { title: 'Theirs' }), id: s.id, updatedAt: FUTURE })
+    return { d, s, refuse: () => { refusing = true } }
+  }
+
+  it('does not mistake the refusal for having left the team', async () => {
+    const { d, s, refuse } = await contestedSong(path => path.includes('/songs/') || path === `users/${victim.uid}`)
+    refuse()
+    await d.sync().catch(() => {})
+    expect(await d.db.songs.get(s.id)).toMatchObject({ title: 'Ours' })
+  })
+
+  it('still replaces the leftover copy when only that team is off limits', async () => {
+    const { d, s, refuse } = await contestedSong(path => path.includes('/songs/'))
+    refuse()
+    await d.sync().catch(() => {})
+    expect(await d.db.songs.get(s.id)).toMatchObject({ title: 'Theirs' })
+  })
+
+  it('says why the sync failed instead of "permission denied", and keeps the change queued', async () => {
+    let refusing = false
+    const d = await device(victim, 'victim@example.com', {
+      refuses: () => refusing,
+      get appCheck() { return refusing ? { ok: false as const, code: 'appCheck/recaptcha-error' } : { ok: true as const } },
+    })
+    await d.sync()
+    const b = book(victim.uid)
+    await d.db.books.add(b); await d.markPending('book', b.id)
+    refusing = true
+    await expect(d.sync()).rejects.toThrow(/sync\.appCheckFailed.*recaptcha-error/)
+    refusing = false
+    await d.sync()
+    expect(await d.db.syncStates.get(`book:${b.id}`)).toMatchObject({ status: 'clean' })
   })
 })
 

@@ -1,5 +1,5 @@
 /**
- * On-device diagnostics log for ChurchTools and Cloud Sync.
+ * On-device diagnostics log for ChurchTools, Cloud Sync and App Check.
  *
  * Problems on an iPad can't be investigated from the browser console, so the
  * last entries are kept in localStorage and shown in Settings → Diagnostics,
@@ -8,7 +8,7 @@
  * Every entry is mirrored to the console.
  */
 
-export type DiagArea = 'churchtools' | 'sync'
+export type DiagArea = 'churchtools' | 'sync' | 'appcheck'
 export type DiagLevel = 'info' | 'warn' | 'error'
 
 export interface DiagEntry {
