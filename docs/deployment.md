@@ -162,20 +162,39 @@ The code is in place (`src/firebase/index.ts`, `functions/src/appCheck.ts`) and 
 4. `npm run deploy`, then open the app and run a sync once.
 5. **Watch the metrics** for a few days of normal use:
    - **Firestore** — Firebase Console → *App Check* → *APIs* → *Cloud Firestore*: verified vs. unverified requests, split into *outdated client*, *unknown origin* and *invalid*.
-   - **Cloud Functions** — the console shows no metrics for them ("Learn how to enforce…"). Each function logs one line per request instead: Google Cloud → *Logs Explorer*, query `jsonPayload.message="appcheck"`, and look at `jsonPayload.status` (`verified` / `missing` / `invalid`) per `jsonPayload.fn`.
+   - **Cloud Functions** — the console shows no metrics for them ("Learn how to enforce…"). Each function logs one line per request instead, see [Server logs](#server-logs).
 
    Sync is manual, so traffic is low; a handful of verified requests is normal. What matters is the **unverified** side. *Outdated client* / `missing` usually means a device still runs a cached app version from before App Check: open the app on that device, let the PWA update, and sync once.
 
-Nothing is blocked in this phase, except requests carrying an **invalid** App Check token.
+Nothing is blocked in this phase, except ChurchTools requests carrying an **invalid** App Check token.
+
+Reading the Firestore numbers (first evaluated 2027-01-02):
+
+- ***Unknown origin*** — requests without any Firebase SDK. Usually someone probing the public project; the rules deny them, and enforcing may block them.
+- ***Invalid*** — ChordCrew devices. Either an expired token (fixed 2027-01-02: `ensureAppCheck()` renews tokens 10 minutes early; before that, the 5-minute update check hit the exact end of the 60-minute lifetime), or a device on which reCAPTCHA doesn't work (content blocker, VPN, filtered network). Find the device in the server logs.
 
 ### Phase 2 — Enforce
 
-When unverified Firestore requests and `missing` function logs have stopped — every band device has synced at least once on the current version:
+When *invalid* Firestore requests, `missing` function logs and `clientProblem` lines of kind `appCheck` have stopped for one to two weeks of normal use — every band device has synced at least once on the current version:
 
 1. **Firestore** — Firebase Console → *App Check* → *APIs* → *Cloud Firestore* → **Enforce**.
 2. **Cloud Functions** — set `ENFORCE_APP_CHECK=true` in `functions/.env`, commit, `npm run deploy`.
 
+Leave **Authentication** on *Monitoring*: a device that can't pass reCAPTCHA could not even sign in, and the gain is small.
+
 Rollback: un-enforce Firestore in the console / set `ENFORCE_APP_CHECK=false` and redeploy.
+
+### Server logs
+
+Google Cloud → *Logs Explorer*, project `chordcrew-50c55`. Entries are kept for 30 days.
+
+| Query | Written | Fields |
+|-------|---------|--------|
+| `jsonPayload.message="appcheck"` | For every function request, so at every app start (`listMyInvites`) | `fn`, `status` (`verified` / `missing` / `invalid`), `uid`, `device`, `build`, `reason` |
+| `jsonPayload.message="clientProblem"` | After a failed sync, or a sync without app verification (`reportProblem`) | `kind` (`sync` / `appCheck`), `codes`, and the fields above |
+| `jsonPayload.message="ctProxy"` | For every ChurchTools request | `uid`, `status`, `ctMessageKey`, … |
+
+`uid` is the verified Firebase account; look it up under *Authentication → Users*. `device`, `build`, `reason` and `codes` come from the app and could be made up. Error codes only — never log names, e-mail addresses, song content or tokens. Settings → Diagnostics tells users what is logged; update that text when adding a field.
 
 ### Local development
 

@@ -5,11 +5,8 @@
  * go through server-side functions that verify the invite first.
  */
 
-import { getFunctions, httpsCallable } from 'firebase/functions'
-import { app } from '@/firebase'
+import { callFunction } from '@/firebase/callable'
 import type { Team } from '@/types'
-
-const REGION = 'europe-west1'
 
 export interface InvitePreview {
   teamName: string
@@ -27,30 +24,24 @@ export interface PendingInvite {
   role: 'contributor' | 'reader'
 }
 
-async function call<Req, Res>(name: string, data: Req, timeout?: number): Promise<Res> {
-  if (!app) throw new Error('Firebase not configured')
-  const fn = httpsCallable<Req, Res>(getFunctions(app, REGION), name, timeout ? { timeout } : undefined)
-  return (await fn(data)).data
-}
-
 export function previewInvite(teamId: string, token?: string): Promise<InvitePreview> {
-  return call('previewInvite', { teamId, token: token || undefined })
+  return callFunction('previewInvite', { teamId, token: token || undefined })
 }
 
 /** Joins the team; returns the updated team document for the local database. */
 export function acceptInvite(teamId: string, token?: string): Promise<Team> {
-  return call('acceptInvite', { teamId, token: token || undefined })
+  return callFunction('acceptInvite', { teamId, token: token || undefined })
 }
 
 export function declineInvite(teamId: string): Promise<{ ok: boolean }> {
-  return call('declineInvite', { teamId })
+  return callFunction('declineInvite', { teamId })
 }
 
 export function listMyInvites(): Promise<PendingInvite[]> {
-  return call('listMyInvites', {})
+  return callFunction('listMyInvites', {})
 }
 
 /** Delete the caller's own team in the cloud, for everyone. Use deleteTeamEverywhere() (teamDeletion.ts). */
 export function deleteTeamInCloud(teamId: string): Promise<{ ok: boolean }> {
-  return call('deleteTeam', { teamId }, 300_000)
+  return callFunction('deleteTeam', { teamId }, 300_000)
 }

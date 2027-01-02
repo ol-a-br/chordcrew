@@ -115,7 +115,7 @@ export const ctProxy = functions
       log('warn', { status: 401, rejected: 'sign-in' })
       res.status(401).json({ error: 'Sign in required' }); return
     }
-    if (!(await appCheckAllows('ctProxy', req.get('x-firebase-appcheck')))) {
+    if (!(await appCheckAllows('ctProxy', req.get('x-firebase-appcheck'), { uid }))) {
       log('warn', { uid, status: 401, rejected: 'app-check' })
       res.status(401).json({ error: 'App verification failed' }); return
     }

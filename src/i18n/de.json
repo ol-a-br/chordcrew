@@ -350,7 +350,7 @@
     },
     "diag": {
       "title": "Diagnose",
-      "hint": "Letzte ChurchTools- und Sync-Ereignisse auf diesem Gerät. Wenn etwas nicht funktioniert, kopiere dieses Protokoll in deine Fehlermeldung. Es enthält keine Passwörter oder Tokens.",
+      "hint": "Letzte ChurchTools- und Sync-Ereignisse auf diesem Gerät. Wenn etwas nicht funktioniert, kopiere dieses Protokoll in deine Fehlermeldung. Es enthält keine Passwörter oder Tokens. Der ChordCrew-Server protokolliert außerdem deine Konto-ID, Gerätetyp, App-Version und Fehlercodes, wenn die App startet und wenn ein Sync oder die App-Prüfung fehlschlägt; diese Einträge werden nach 30 Tagen gelöscht.",
       "empty": "Noch keine Ereignisse aufgezeichnet.",
       "copy": "Protokoll kopieren",
       "copied": "Kopiert",

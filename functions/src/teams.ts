@@ -19,7 +19,7 @@
 import { createHash } from 'crypto'
 import * as functions from 'firebase-functions/v1'
 import { getFirestore } from 'firebase-admin/firestore'
-import { ENFORCE_APP_CHECK, logAppCheck } from './appCheck'
+import { ENFORCE_APP_CHECK, callerInfo, logAppCheck } from './appCheck'
 
 type Role = 'owner' | 'contributor' | 'reader'
 
@@ -127,7 +127,7 @@ function teamRef(teamId: string) {
 const invalidInvite = () => new HttpsError('not-found', 'This invite is not valid.')
 
 export const previewInvite = callable.onCall(async (data, context) => {
-  logAppCheck('previewInvite', context.app ? 'verified' : 'missing')
+  logAppCheck('previewInvite', context.app ? 'verified' : 'missing', callerInfo(data, context.auth?.uid))
   const teamId = stringArg(data, 'teamId', true)
   const token = stringArg(data, 'token', false)
   // Holding a link token is enough to see the team name before signing in.
@@ -153,7 +153,7 @@ export const previewInvite = callable.onCall(async (data, context) => {
 })
 
 export const acceptInvite = callable.onCall(async (data, context) => {
-  logAppCheck('acceptInvite', context.app ? 'verified' : 'missing')
+  logAppCheck('acceptInvite', context.app ? 'verified' : 'missing', callerInfo(data, context.auth?.uid))
   const caller = requireCaller(context)
   const teamId = stringArg(data, 'teamId', true)
   const token = stringArg(data, 'token', false)
@@ -189,7 +189,7 @@ export const acceptInvite = callable.onCall(async (data, context) => {
 })
 
 export const declineInvite = callable.onCall(async (data, context) => {
-  logAppCheck('declineInvite', context.app ? 'verified' : 'missing')
+  logAppCheck('declineInvite', context.app ? 'verified' : 'missing', callerInfo(data, context.auth?.uid))
   const caller = requireCaller(context)
   const teamId = stringArg(data, 'teamId', true)
   if (!caller.email) return { ok: true }
@@ -208,8 +208,8 @@ export const declineInvite = callable.onCall(async (data, context) => {
   return { ok: true }
 })
 
-export const listMyInvites = callable.onCall(async (_data, context) => {
-  logAppCheck('listMyInvites', context.app ? 'verified' : 'missing')
+export const listMyInvites = callable.onCall(async (data, context) => {
+  logAppCheck('listMyInvites', context.app ? 'verified' : 'missing', callerInfo(data, context.auth?.uid))
   const caller = requireCaller(context)
   if (!caller.email) return []
 
@@ -246,7 +246,7 @@ export const deleteTeam = functions
   .region('europe-west1')
   .runWith({ timeoutSeconds: 300, maxInstances: 10, enforceAppCheck: ENFORCE_APP_CHECK })
   .https.onCall(async (data, context) => {
-    logAppCheck('deleteTeam', context.app ? 'verified' : 'missing')
+    logAppCheck('deleteTeam', context.app ? 'verified' : 'missing', callerInfo(data, context.auth?.uid))
     const caller = requireCaller(context)
     const teamId = stringArg(data, 'teamId', true)
     const firestore = getFirestore()

@@ -350,7 +350,7 @@
     },
     "diag": {
       "title": "Diagnostics",
-      "hint": "Recent ChurchTools and sync events on this device. If something doesn't work, copy this log into your bug report. It contains no passwords or tokens.",
+      "hint": "Recent ChurchTools and sync events on this device. If something doesn't work, copy this log into your bug report. It contains no passwords or tokens. The ChordCrew server also logs your account ID, device type, app version and error codes when the app starts and when a sync or the app verification fails; these entries are deleted after 30 days.",
       "empty": "No events recorded yet.",
       "copy": "Copy log",
       "copied": "Copied",

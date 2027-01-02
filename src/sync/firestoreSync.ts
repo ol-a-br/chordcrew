@@ -26,6 +26,7 @@ import {
 } from 'firebase/firestore'
 import { firestore } from '@/firebase'
 import { ensureAppCheck, type AppCheckResult } from '@/firebase/appCheckToken'
+import { reportProblem } from '@/firebase/callable'
 import { db, markPending } from '@/db'
 import i18n from '@/i18n'
 import { withAccessFields, withHashedTokens, canEditTeamContent } from '@/utils/teamAccess'
@@ -75,7 +76,7 @@ async function describeEntity(entityType: SyncState['entityType'], entityId: str
   }
 }
 
-/** Error codes of the running sync. */
+/** Error codes of the running sync, for the server log. Names and messages stay on the device. */
 const failureCodes = new Set<string>()
 
 function codeOf(err: unknown): string {
@@ -83,7 +84,7 @@ function codeOf(err: unknown): string {
   return String(code ?? name ?? 'unknown')
 }
 
-/** Describe a failure for the user, and remember its code. */
+/** Describe a failure for the user, and remember its code for the server log. */
 function reasonOf(err: unknown): string {
   failureCodes.add(codeOf(err))
   if (!(err instanceof Error)) return String(err)
@@ -871,16 +872,23 @@ export async function syncNow(userId: string, userEmail: string): Promise<void> 
     // Personal download or the setup steps failed — nothing more can be done
     logDiag('sync', 'error', `Sync aborted after ${Date.now() - started} ms`, err)
     failureCodes.add(codeOf(err))
+    reportSyncProblems(appCheck)
     throw refusedByAppCheck(appCheck) ?? err
   }
 
   const stillQueued = await db.syncStates.where('status').anyOf('pending', 'deleted').count()
   logDiag('sync', failures.length ? 'warn' : 'info',
     `Sync finished in ${Date.now() - started} ms — ${failures.length} problem(s), ${stillQueued} still queued`)
+  reportSyncProblems(appCheck)
   const refused = refusedByAppCheck(appCheck)
   if (refused) throw refused
   if (failures.length === 1) throw new Error(failures[0])
   if (failures.length > 1) throw new Error(i18n.t('sync.problems', { count: failures.length, first: failures[0] }))
+}
+
+function reportSyncProblems(appCheck: AppCheckResult): void {
+  if (failureCodes.size) reportProblem('sync', [...failureCodes])
+  else if (!appCheck.ok) reportProblem('appCheck', [appCheck.code])
 }
 
 /** "Permission denied" means nothing to a user whose device just can't pass App Check. */

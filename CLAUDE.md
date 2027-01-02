@@ -100,6 +100,8 @@ src/
   firebase/index.ts               # Firebase init (graceful no-op if unconfigured)
   i18n/{index,en,de}.ts/json      # react-i18next EN+DE; LANGUAGES registry in index.ts; i18n.test.ts guards it
   hooks/useKeyboard.ts            # Pedal/keyboard nav hook
+  firebase/appCheckToken.ts       # ensureAppCheck(): renews App Check tokens before they expire
+  firebase/callable.ts            # callFunction() for all Cloud Functions, reportProblem() for the server log
   midi/
     kemper.ts                     # Pure Kemper MIDI builders: rig (PC / Perf.Slot), NRPN tempo, tap tempo
     midiService.ts                # Web MIDI wrapper: access/permission, output lookup, send on song change
@@ -192,6 +194,8 @@ Opening a song in Viewer or Performance mode sends its rig (`{x_kemper_rig: 17 |
 ## ChurchTools errors & diagnostics
 
 Every ChurchTools call goes through `ctRequest()` in `src/churchtools/api.ts` (timeout, App Check without blocking). Failures throw `CtApiError` (`src/churchtools/ctErrors.ts`), whose `message` says what to do and whose `detail` says which hop failed: network, the `ctProxy` function (`{ error }` body), or ChurchTools (`{ message, messageKey }` body). Settings must keep a CT error visible until the user acts. Never close the token field before the verification result is known. ChurchTools and sync failures go to the on-device log (`logDiag`, `src/utils/diagLog.ts`, shown in Settings → Diagnostics) because iPads have no usable console. Server side, `ctProxy` logs one `jsonPayload.message="ctProxy"` line per request with status and ChurchTools' `ctMessageKey`. Never log tokens or payloads.
+
+**Server logs**: all Cloud Functions are called through `callFunction()` (`src/firebase/callable.ts`), which adds device type and app build for the log; `reportProblem()` logs failed syncs and app verifications. Error codes only, never names or content. Queries: [docs/deployment.md](docs/deployment.md#server-logs).
 
 ## Sync architecture
 
